@@ -1,0 +1,98 @@
+:root,
+[data-theme="dark"] {
+  --bg-app: #0f1117;
+  --bg-surface: #161922;
+  --bg-elevated: #1c212d;
+  --bg-input: #12151d;
+  --bg-hover: #232938;
+  --bg-active: #283044;
+
+  --border-subtle: #232836;
+  --border-default: #2e3548;
+  --border-strong: #434d66;
+  --border-focus: #58a6ff;
+
+  --control-track-off: #32394c;
+  --control-track-off-hover: #404a63;
+
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #656d76;
+
+  --accent-primary: #f97316;
+  --accent-primary-hover: #ea580c;
+  --accent-primary-text: #ffffff;
+
+  --method-get: #3fb950;
+  --method-post: #d29922;
+  --method-put: #58a6ff;
+  --method-patch: #bc8cff;
+  --method-delete: #f85149;
+  --method-head: #79c0ff;
+  --method-options: #a5d6ff;
+
+  --status-2xx: #3fb950;
+  --status-3xx: #58a6ff;
+  --status-4xx: #d29922;
+  --status-5xx: #f85149;
+
+  --warning-bg: rgba(210, 153, 34, 0.14);
+  --warning-border: rgba(210, 153, 34, 0.4);
+  --warning-text: #e3b341;
+
+  --danger-bg: rgba(248, 81, 73, 0.14);
+  --danger-border: rgba(248, 81, 73, 0.4);
+  --danger-text: #ff7b72;
+
+  --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+}
+
+[data-theme="light"] {
+  --bg-app: #f6f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f0f3f6;
+  --bg-input: #ffffff;
+  --bg-hover: #eaeef2;
+  --bg-active: #dfe5ec;
+
+  --border-subtle: #e1e6ec;
+  --border-default: #cfd7e0;
+  --border-strong: #b4bfcc;
+  --border-focus: #0969da;
+
+  --control-track-off: #cbd5e1;
+  --control-track-off-hover: #b8c5d4;
+
+  --text-primary: #1f2328;
+  --text-secondary: #59636e;
+  --text-muted: #818b98;
+
+  --accent-primary: #ea580c;
+  --accent-primary-hover: #c2410c;
+  --accent-primary-text: #ffffff;
+
+  --method-get: #1a7f37;
+  --method-post: #9a6700;
+  --method-put: #0969da;
+  --method-patch: #8250df;
+  --method-delete: #cf222e;
+  --method-head: #0550ae;
+  --method-options: #0969da;
+
+  --status-2xx: #1a7f37;
+  --status-3xx: #0969da;
+  --status-4xx: #9a6700;
+  --status-5xx: #cf222e;
+
+  --warning-bg: rgba(154, 103, 0, 0.1);
+  --warning-border: rgba(154, 103, 0, 0.35);
+  --warning-text: #9a6700;
+
+  --danger-bg: rgba(207, 34, 46, 0.1);
+  --danger-border: rgba(207, 34, 46, 0.35);
+  --danger-text: #cf222e;
+}

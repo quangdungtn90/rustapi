@@ -1,0 +1,122 @@
+name: Build & Release (macOS & Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: "Also build Windows x64 (.msi / -setup.exe)"
+        type: boolean
+        default: true
+      build_macos_intel:
+        description: "Also build macOS Intel x86_64 (.dmg) alongside Apple Silicon"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    if: >-
+      github.event_name == 'push' ||
+      (matrix.kind == 'macos-arm64') ||
+      (matrix.kind == 'macos-x64' && inputs.build_macos_intel) ||
+      (matrix.kind == 'windows-x64' && inputs.build_windows)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (aarch64)
+            kind: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - label: macOS Intel (x86_64)
+            kind: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+          - label: Windows x64
+            kind: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend typecheck & production build
+        run: npm run build
+
+      - name: Run Rust unit & smoke tests (native arch)
+        if: matrix.kind != 'macos-x64'
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Clippy strict check (native arch)
+        if: matrix.kind != 'macos-x64'
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build Tauri bundles (Tag Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional: configure Apple Developer signing/notarization secrets when ready
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "RustAPI ${{ github.ref_name }}"
+          releaseBody: "Native offline-first Desktop API Client for Windows and macOS."
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }}
+
+      - name: Build Tauri bundles (Manual Workflow Dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run tauri build -- --target ${{ matrix.target }}
+
+      - name: Upload macOS DMG artifact
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.os, 'macos')
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustapi-${{ matrix.kind }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+      - name: Upload Windows installers artifact
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.os, 'windows')
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustapi-${{ matrix.kind }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
+          if-no-files-found: error
