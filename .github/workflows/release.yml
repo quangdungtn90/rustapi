@@ -53,10 +53,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -87,7 +87,7 @@ jobs:
 
       - name: Build Tauri bundles (Tag Release)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Optional: configure Apple Developer signing/notarization secrets when ready
@@ -111,7 +111,7 @@ jobs:
 
       - name: Upload macOS DMG artifact
         if: github.event_name == 'workflow_dispatch' && startsWith(matrix.os, 'macos')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rustapi-${{ matrix.kind }}
           path: |
@@ -120,7 +120,7 @@ jobs:
 
       - name: Upload Windows installers artifact
         if: github.event_name == 'workflow_dispatch' && startsWith(matrix.os, 'windows')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rustapi-${{ matrix.kind }}
           path: |
