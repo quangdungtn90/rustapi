@@ -1,19 +1,21 @@
 # RustAPI
 
-Ứng dụng Desktop API Client native chạy trên Windows, nhẹ, khởi động nhanh và hoạt động 100% offline, xây dựng bằng **Tauri 2 + Rust + Vue 3 + TypeScript + SQLite**.
+Ứng dụng Desktop API Client native chạy trên **Windows** và **macOS**, nhẹ, khởi động nhanh và hoạt động 100% offline, xây dựng bằng **Tauri 2 + Rust + Vue 3 + TypeScript + SQLite**.
+
+> 📖 **Tài liệu hướng dẫn sử dụng chi tiết cho người dùng cuối (Windows & macOS)**: xem [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 
 ---
 
 ## Kiến trúc hệ thống
 
-- **Frontend (Vue 3 + TypeScript + Pinia + CodeMirror 6 lazy-loaded)**: Giao diện đa tab, Request Editor, Response Viewer, WebSocket Client độc lập (virtual-scrolled), Sidebar Collections / Environments / History / WebSocket và hộp thoại Settings (General + Runtime Diagnostics, Network & TLS, Backup & Restore). **Không dùng `fetch()` hay `new WebSocket()` của trình duyệt** (`0` lời gọi trong toàn bộ `src/`). CodeMirror 6 (`348 kB`), `WebSocketView`, các sidebar phụ và modal được code-split và nạp lười theo nhu cầu.
+- **Frontend (Vue 3 + TypeScript + Pinia + `reka-ui` + CodeMirror 6 lazy-loaded)**: Giao diện đa tab, Request Editor, Response Viewer, WebSocket Client độc lập (virtual-scrolled), Command Palette (`Ctrl+K` / `⌘K`), Context Menu chuột phải kèm **Copy as cURL**, Tooltip, Toast notifications, Sidebar Collections / Environments / History / WebSocket và hộp thoại Settings (General + Runtime Diagnostics, Network & TLS, Backup & Restore). **Không dùng `fetch()` hay `new WebSocket()` của trình duyệt** (`0` lời gọi trong toàn bộ `src/`). CodeMirror 6 (`348 kB`), `CommandPalette`, `WebSocketView`, các sidebar phụ và modal được code-split và nạp lười theo nhu cầu.
 - **Rust Backend (Tokio + Reqwest + Tokio-Tungstenite + SQLx/SQLite + Keyring + Tracing)**:
   - **Connection Pooling & Network Profiles (`HttpClientManager`, `tls_config.rs`)**: Dùng chung `reqwest::Client` (`native-tls` / Windows Schannel, HTTP/2, TCP keep-alive, pure-Rust `socks` cho SOCKS5/SOCKS5h) + cache giới hạn tối đa 8 custom profiles; gộp Custom CA PEM/CRT vào Windows root trust store (không tắt xác thực hệ thống).
   - **Independent WebSocket Engine (`src-tauri/src/websocket/`)**: Module tách biệt hoàn toàn khỏi `http/` (`0` phụ thuộc chéo), chạy trên `tokio-tungstenite` + Windows Schannel, stream sự kiện real-time qua `tauri::ipc::Channel<WsEvent>`, giới hạn tối đa `16` phiên, frame `16 MiB`, preview IPC `256 KiB` và tự đóng sạch khi thoát app.
   - **Cross-Origin Safe Redirects (`redirect_policy.rs`)**: Thực thi vòng redirect chuẩn RFC 9110 (`301/302/303/307/308`) và **tự động gỡ toàn bộ headers nhạy cảm** (bao gồm `Authorization`, `Cookie`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token` lẫn các custom auth header cấu hình trong tab Auth) khi chuyển sang origin khác.
   - **Streaming & Tiến độ trực tiếp (`response_reader.rs`, `body_builder.rs`, `engine.rs`)**: Đọc từng chunk với ngưỡng preview mặc định `2 MiB`; hỗ trợ stream trực tiếp response lớn/binary ra đĩa qua `BufWriter` (`64 KiB`) kèm `Channel` báo tiến độ có throttle (`80ms` / `256 KiB`), hiển thị tốc độ `MB/s`, hủy ngang tức thì + xóa file dở; gắn `Content-Length` và báo tiến độ cho Binary file upload.
   - **Bảo mật mặc định**: Bật kiểm tra chứng chỉ TLS mặc định, ẩn headers nhạy cảm khỏi `tracing` logs và `request_history`, cảnh báo `http://` và `ws://` không mã hóa tới remote host, `<iframe sandbox="">` vô hiệu hóa script khi xem trước HTML, từ chối cứng mọi file chứa `PRIVATE KEY` khi nhập CA, chặn external `$ref` khi nhập OpenAPI.
-  - **Windows Credential Manager (`secret_store.rs`)**: Lưu toàn bộ biến môi trường nhạy cảm (`env:{env_id}:var:{var_id}`) và mật khẩu Proxy Profile (`proxy:{proxy_id}:password`) trực tiếp vào OS Credential Manager (`windows-native-keyring-store`) với khóa tuần tự hóa `Mutex<()>` + `spawn_blocking`; không bao giờ lưu plaintext secret vào SQLite, logs, history hay file backup.
+  - **OS Secret Vault (`secret_store.rs`)**: Lưu toàn bộ biến môi trường nhạy cảm (`env:{env_id}:var:{var_id}`) và mật khẩu Proxy Profile (`proxy:{proxy_id}:password`) trực tiếp vào **Windows Credential Manager** (`windows-native-keyring-store`) trên Windows hoặc **macOS Login Keychain** (`apple-native-keyring-store`) trên macOS với khóa tuần tự hóa `Mutex<()>` + `spawn_blocking`; không bao giờ lưu plaintext secret vào SQLite, logs, history hay file backup.
   - **SQLite WAL Persistence, Memory Pragmas & Live Restore (`DbManager`, `backup.rs`)**: Dữ liệu lưu cục bộ tại `%APPDATA%\com.rustapi.app\rustapi.db` (10 bảng qua migrations `0001` + `0002`), `WAL`, `foreign_keys = ON`, `busy_timeout = 10s`, `cache_size = -4000` (4 MiB/conn), `wal_autocheckpoint = 1000`, `idle_timeout = 60s`, chạy `PRAGMA optimize` khi đóng app; mọi write transaction dùng `BEGIN IMMEDIATE` (chống `SQLITE_BUSY_SNAPSHOT`), tự cắt gọn History (mặc định `500`), sao lưu nhất quán bằng `VACUUM INTO` và khôi phục sống (tương thích ngược với cả backup 7 bảng từ Phase 2, tự kiểm tra `PRAGMA integrity_check` + tạo `.bak.db` trước khi ghi đè).
   - **Runtime Diagnostics (`diagnostics.rs`)**: Đo thời gian khởi tạo từng pha trong `setup()` (`db_init_ms`, `http_init_ms`, `secret_store_init_ms`, `total_backend_init_ms`) và đọc RAM thực tiến trình Rust bằng Win32 `K32GetProcessMemoryInfo`, hiển thị trực tiếp trong **Settings → General → Runtime Diagnostics**.
 
@@ -46,14 +48,16 @@
 
 ### Phím tắt
 
-| Phím tắt | Chức năng (HTTP / WebSocket) |
+| Phím tắt (Win / macOS) | Chức năng (HTTP / WebSocket) |
 | :--- | :--- |
-| `Ctrl + Enter` | Gửi request (hoặc Hủy) / Gửi WebSocket frame (hoặc Connect) |
-| `Ctrl + S` | Lưu HTTP request hiện tại vào Collection |
-| `Ctrl + L` | Focus vào thanh nhập URL (HTTP hoặc WebSocket) |
-| `Ctrl + T` | Mở HTTP Request Tab mới / WebSocket Session mới |
-| `Ctrl + W` | Đóng Tab / WebSocket Session hiện tại |
-| `Ctrl + F` | Tìm kiếm trong JSON Body / Response Viewer |
+| `Ctrl + K` / `⌘K` | Mở / đóng Command Palette (tìm Request, đổi Environment, lệnh nhanh) |
+| `Ctrl + Enter` / `⌘↵` | Gửi request (hoặc Hủy) / Gửi WebSocket frame (hoặc Connect) |
+| `Ctrl + S` / `⌘S` | Lưu HTTP request hiện tại vào Collection |
+| `Ctrl + L` / `⌘L` | Focus vào thanh nhập URL (HTTP hoặc WebSocket) |
+| `Ctrl + T` / `⌘T` | Mở HTTP Request Tab mới / WebSocket Session mới |
+| `Ctrl + W` / `⌘W` | Đóng Tab / WebSocket Session hiện tại |
+| `Ctrl + F` / `⌘F` | Tìm kiếm trong JSON Body / Response Viewer |
+| `Esc` | Đóng Dialog / Popover / Command Palette |
 
 ---
 
