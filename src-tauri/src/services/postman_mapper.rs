@@ -691,7 +691,7 @@ pub async fn import_postman_collection_from_file(
 
 fn export_auth_to_postman(auth: &AuthConfig) -> Option<Value> {
     match auth {
-        AuthConfig::None => None,
+        AuthConfig::None | AuthConfig::Inherit => None,
         AuthConfig::Bearer { token } => Some(json!({
             "type": "bearer",
             "bearer": [{ "key": "token", "value": token, "type": "string" }]
@@ -729,6 +729,13 @@ fn export_body_to_postman(body: &RequestBody) -> Option<Value> {
             "mode": "raw",
             "raw": content,
             "options": { "raw": { "language": "json" } }
+        })),
+        RequestBody::Graphql { query, variables } => Some(json!({
+            "mode": "graphql",
+            "graphql": {
+                "query": query,
+                "variables": variables
+            }
         })),
         RequestBody::Text {
             content,

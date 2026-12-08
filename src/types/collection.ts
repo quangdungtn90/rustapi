@@ -2,6 +2,7 @@ import type {
   AuthConfig,
   HttpMethod,
   KeyValueItem,
+  PostResponseConfig,
   RequestBody,
   RequestSettings,
 } from "@/types/http";
@@ -10,6 +11,7 @@ export interface Collection {
   id: string;
   name: string;
   description: string;
+  auth?: AuthConfig;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -20,6 +22,7 @@ export interface Folder {
   collectionId: string;
   parentFolderId: string | null;
   name: string;
+  auth?: AuthConfig;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -48,6 +51,7 @@ export interface SavedRequest {
   auth: AuthConfig;
   body: RequestBody;
   settings: RequestSettings;
+  postResponse?: PostResponseConfig;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -74,6 +78,7 @@ export interface UpdateCollectionInput {
   id: string;
   name: string;
   description?: string;
+  auth?: AuthConfig;
 }
 
 export interface CreateFolderInput {
@@ -85,6 +90,7 @@ export interface CreateFolderInput {
 export interface UpdateFolderInput {
   id: string;
   name: string;
+  auth?: AuthConfig;
 }
 
 export interface MoveFolderInput {
@@ -106,6 +112,7 @@ export interface SaveRequestInput {
   auth: AuthConfig;
   body: RequestBody;
   settings: RequestSettings;
+  postResponse?: PostResponseConfig;
 }
 
 export interface MoveRequestInput {

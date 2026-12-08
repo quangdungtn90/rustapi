@@ -7,7 +7,63 @@ use crate::error::{AppError, AppResult};
 use crate::models::collection::{
     Collection, Folder, SaveRequestInput, SavedRequest, SavedRequestSummary,
 };
-use crate::models::http::{AuthConfig, HttpMethod, KeyValueItem, RequestBody, RequestSettings};
+use crate::models::http::{
+    AuthConfig, HttpMethod, KeyValueItem, PostResponseConfig, RequestBody, RequestSettings,
+};
+
+#[derive(Debug, FromRow)]
+struct CollectionRow {
+    id: String,
+    name: String,
+    description: String,
+    auth_json: String,
+    sort_order: i64,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<CollectionRow> for Collection {
+    fn from(r: CollectionRow) -> Self {
+        let auth = serde_json::from_str::<AuthConfig>(&r.auth_json).unwrap_or(AuthConfig::None);
+        Self {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            auth,
+            sort_order: r.sort_order,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct FolderRow {
+    id: String,
+    collection_id: String,
+    parent_folder_id: Option<String>,
+    name: String,
+    auth_json: String,
+    sort_order: i64,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<FolderRow> for Folder {
+    fn from(r: FolderRow) -> Self {
+        let auth = serde_json::from_str::<AuthConfig>(&r.auth_json).unwrap_or(AuthConfig::None);
+        Self {
+            id: r.id,
+            collection_id: r.collection_id,
+            parent_folder_id: r.parent_folder_id,
+            name: r.name,
+            auth,
+            sort_order: r.sort_order,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
 
 #[derive(Debug, FromRow)]
 struct SavedRequestRow {
@@ -24,6 +80,7 @@ struct SavedRequestRow {
     body_type: String,
     body_content: String,
     settings_json: String,
+    post_response_json: String,
     sort_order: i64,
     created_at: String,
     updated_at: String,
@@ -39,6 +96,8 @@ impl SavedRequestRow {
         let body = deserialize_body(&self.body_type, &self.body_content);
         let settings: RequestSettings =
             serde_json::from_str(&self.settings_json).unwrap_or_default();
+        let post_response: PostResponseConfig =
+            serde_json::from_str(&self.post_response_json).unwrap_or_default();
 
         Ok(SavedRequest {
             id: self.id,
@@ -52,6 +111,7 @@ impl SavedRequestRow {
             auth,
             body,
             settings,
+            post_response,
             sort_order: self.sort_order,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -107,21 +167,27 @@ fn deserialize_auth(auth_type: &str, auth_config_json: &str) -> AuthConfig {
 pub async fn list_tree_rows(
     pool: &SqlitePool,
 ) -> AppResult<(Vec<Collection>, Vec<Folder>, Vec<SavedRequestSummary>)> {
-    let collections = sqlx::query_as::<_, Collection>(
-        "SELECT id, name, description, sort_order, created_at, updated_at
+    let collections: Vec<Collection> = sqlx::query_as::<_, CollectionRow>(
+        "SELECT id, name, description, auth_json, sort_order, created_at, updated_at
          FROM collections
          ORDER BY sort_order ASC, created_at ASC, id ASC",
     )
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(Collection::from)
+    .collect();
 
-    let folders = sqlx::query_as::<_, Folder>(
-        "SELECT id, collection_id, parent_folder_id, name, sort_order, created_at, updated_at
+    let folders: Vec<Folder> = sqlx::query_as::<_, FolderRow>(
+        "SELECT id, collection_id, parent_folder_id, name, auth_json, sort_order, created_at, updated_at
          FROM folders
          ORDER BY sort_order ASC, created_at ASC, id ASC",
     )
     .fetch_all(pool)
-    .await?;
+    .await?
+    .into_iter()
+    .map(Folder::from)
+    .collect();
 
     let requests = sqlx::query_as::<_, SavedRequestSummary>(
         "SELECT id, collection_id, folder_id, name, method, url, sort_order, updated_at
@@ -135,13 +201,14 @@ pub async fn list_tree_rows(
 }
 
 pub async fn get_collection_by_id(pool: &SqlitePool, id: &str) -> AppResult<Collection> {
-    sqlx::query_as::<_, Collection>(
-        "SELECT id, name, description, sort_order, created_at, updated_at
+    sqlx::query_as::<_, CollectionRow>(
+        "SELECT id, name, description, auth_json, sort_order, created_at, updated_at
          FROM collections WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
     .await?
+    .map(Collection::from)
     .ok_or_else(|| AppError::NotFound(format!("Collection '{id}' not found")))
 }
 
@@ -186,6 +253,7 @@ pub async fn create_collection(
         id,
         name: name.to_string(),
         description: description.to_string(),
+        auth: AuthConfig::None,
         sort_order: next_order,
         created_at: now.clone(),
         updated_at: now,
@@ -197,22 +265,40 @@ pub async fn update_collection(
     id: &str,
     name: &str,
     description: &str,
+    auth: Option<&AuthConfig>,
 ) -> AppResult<Collection> {
     let now = Utc::now().to_rfc3339();
-    let res = sqlx::query(
-        "UPDATE collections SET name = ?, description = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(name)
-    .bind(description)
-    .bind(&now)
-    .bind(id)
-    .execute(pool)
-    .await?;
+    let mut tx = begin_write_tx(pool).await?;
+    let res = if let Some(auth_cfg) = auth {
+        let auth_json = serde_json::to_string(auth_cfg)
+            .map_err(|e| AppError::Internal(format!("Failed to serialize collection auth: {e}")))?;
+        sqlx::query(
+            "UPDATE collections SET name = ?, description = ?, auth_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(name)
+        .bind(description)
+        .bind(&auth_json)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE collections SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(name)
+        .bind(description)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+    };
 
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound(format!("Collection '{id}' not found")));
     }
 
+    tx.commit().await?;
     get_collection_by_id(pool, id).await
 }
 
@@ -225,13 +311,14 @@ pub async fn delete_collection(pool: &SqlitePool, id: &str) -> AppResult<bool> {
 }
 
 pub async fn get_folder_by_id(pool: &SqlitePool, id: &str) -> AppResult<Folder> {
-    sqlx::query_as::<_, Folder>(
-        "SELECT id, collection_id, parent_folder_id, name, sort_order, created_at, updated_at
+    sqlx::query_as::<_, FolderRow>(
+        "SELECT id, collection_id, parent_folder_id, name, auth_json, sort_order, created_at, updated_at
          FROM folders WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
     .await?
+    .map(Folder::from)
     .ok_or_else(|| AppError::NotFound(format!("Folder '{id}' not found")))
 }
 
@@ -290,26 +377,96 @@ pub async fn create_folder(
         collection_id: collection_id.to_string(),
         parent_folder_id: parent_folder_id.map(ToOwned::to_owned),
         name: name.to_string(),
+        auth: AuthConfig::None,
         sort_order: next_order,
         created_at: now.clone(),
         updated_at: now,
     })
 }
 
-pub async fn update_folder(pool: &SqlitePool, id: &str, name: &str) -> AppResult<Folder> {
+pub async fn update_folder(
+    pool: &SqlitePool,
+    id: &str,
+    name: &str,
+    auth: Option<&AuthConfig>,
+) -> AppResult<Folder> {
     let now = Utc::now().to_rfc3339();
-    let res = sqlx::query("UPDATE folders SET name = ?, updated_at = ? WHERE id = ?")
-        .bind(name)
-        .bind(&now)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let mut tx = begin_write_tx(pool).await?;
+    let res = if let Some(auth_cfg) = auth {
+        let auth_json = serde_json::to_string(auth_cfg)
+            .map_err(|e| AppError::Internal(format!("Failed to serialize folder auth: {e}")))?;
+        sqlx::query("UPDATE folders SET name = ?, auth_json = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(&auth_json)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+    } else {
+        sqlx::query("UPDATE folders SET name = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+    };
 
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound(format!("Folder '{id}' not found")));
     }
 
+    tx.commit().await?;
     get_folder_by_id(pool, id).await
+}
+
+/// Resolves inherited `AuthConfig` for a saved request by walking up its parent folders
+/// and finally its owning collection, returning the first configured auth (or `AuthConfig::None`).
+pub async fn resolve_inherited_auth(pool: &SqlitePool, request_id: &str) -> AppResult<AuthConfig> {
+    let req_parent: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT collection_id, folder_id FROM requests WHERE id = ?")
+            .bind(request_id)
+            .fetch_optional(pool)
+            .await?;
+
+    let Some((collection_id, mut current_folder_id)) = req_parent else {
+        return Ok(AuthConfig::None);
+    };
+
+    let mut depth = 0usize;
+    while let Some(fid) = current_folder_id {
+        if depth > 32 {
+            break;
+        }
+        depth += 1;
+        let row: Option<(Option<String>, String)> =
+            sqlx::query_as("SELECT parent_folder_id, auth_json FROM folders WHERE id = ?")
+                .bind(&fid)
+                .fetch_optional(pool)
+                .await?;
+        let Some((parent_id, auth_json)) = row else {
+            break;
+        };
+        let auth = serde_json::from_str::<AuthConfig>(&auth_json).unwrap_or(AuthConfig::None);
+        if !matches!(auth, AuthConfig::Inherit | AuthConfig::None) {
+            return Ok(auth);
+        }
+        current_folder_id = parent_id;
+    }
+
+    let col_auth_json: Option<String> =
+        sqlx::query_scalar("SELECT auth_json FROM collections WHERE id = ?")
+            .bind(&collection_id)
+            .fetch_optional(pool)
+            .await?;
+
+    if let Some(json) = col_auth_json {
+        let auth = serde_json::from_str::<AuthConfig>(&json).unwrap_or(AuthConfig::None);
+        if !matches!(auth, AuthConfig::Inherit) {
+            return Ok(auth);
+        }
+    }
+
+    Ok(AuthConfig::None)
 }
 
 /// Checks whether `candidate_ancestor_id` equals `folder_id` or is any ancestor of `folder_id`.
@@ -445,7 +602,7 @@ pub async fn get_request_by_id(pool: &SqlitePool, id: &str) -> AppResult<SavedRe
     let row = sqlx::query_as::<_, SavedRequestRow>(
         "SELECT id, collection_id, folder_id, name, method, url,
                 headers_json, query_params_json, auth_type, auth_config_json,
-                body_type, body_content, settings_json, sort_order, created_at, updated_at
+                body_type, body_content, settings_json, post_response_json, sort_order, created_at, updated_at
          FROM requests
          WHERE id = ?",
     )
@@ -464,7 +621,7 @@ pub async fn list_requests_in_collection(
     let rows = sqlx::query_as::<_, SavedRequestRow>(
         "SELECT id, collection_id, folder_id, name, method, url,
                 headers_json, query_params_json, auth_type, auth_config_json,
-                body_type, body_content, settings_json, sort_order, created_at, updated_at
+                body_type, body_content, settings_json, post_response_json, sort_order, created_at, updated_at
          FROM requests
          WHERE collection_id = ?
          ORDER BY sort_order ASC, created_at ASC, id ASC",
@@ -488,6 +645,8 @@ pub async fn save_request(pool: &SqlitePool, input: &SaveRequestInput) -> AppRes
     let (body_type, body_content) = serialize_body(&input.body)?;
     let settings_json = serde_json::to_string(&input.settings)
         .map_err(|e| AppError::Internal(format!("Failed to serialize request settings: {e}")))?;
+    let post_response_json = serde_json::to_string(&input.post_response)
+        .map_err(|e| AppError::Internal(format!("Failed to serialize post_response: {e}")))?;
 
     let mut tx = begin_write_tx(pool).await?;
 
@@ -501,7 +660,7 @@ pub async fn save_request(pool: &SqlitePool, input: &SaveRequestInput) -> AppRes
             "UPDATE requests
              SET collection_id = ?, folder_id = ?, name = ?, method = ?, url = ?,
                  headers_json = ?, query_params_json = ?, auth_type = ?, auth_config_json = ?,
-                 body_type = ?, body_content = ?, settings_json = ?, updated_at = ?
+                 body_type = ?, body_content = ?, settings_json = ?, post_response_json = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&input.collection_id)
@@ -516,6 +675,7 @@ pub async fn save_request(pool: &SqlitePool, input: &SaveRequestInput) -> AppRes
         .bind(body_type)
         .bind(&body_content)
         .bind(&settings_json)
+        .bind(&post_response_json)
         .bind(&now)
         .bind(existing_id)
         .execute(&mut *tx)
@@ -557,8 +717,8 @@ pub async fn save_request(pool: &SqlitePool, input: &SaveRequestInput) -> AppRes
             "INSERT INTO requests (
                 id, collection_id, folder_id, name, method, url,
                 headers_json, query_params_json, auth_type, auth_config_json,
-                body_type, body_content, settings_json, sort_order, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                body_type, body_content, settings_json, post_response_json, sort_order, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&input.collection_id)
@@ -573,6 +733,7 @@ pub async fn save_request(pool: &SqlitePool, input: &SaveRequestInput) -> AppRes
         .bind(body_type)
         .bind(&body_content)
         .bind(&settings_json)
+        .bind(&post_response_json)
         .bind(next_order)
         .bind(&now)
         .bind(&now)
@@ -659,6 +820,7 @@ pub async fn duplicate_request(pool: &SqlitePool, id: &str) -> AppResult<SavedRe
         auth: source.auth,
         body: source.body,
         settings: source.settings,
+        post_response: source.post_response,
     };
 
     save_request(pool, &input).await

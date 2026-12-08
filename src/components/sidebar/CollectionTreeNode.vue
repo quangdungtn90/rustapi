@@ -11,10 +11,14 @@ import {
   FolderOpen,
   FolderPlus,
   Pencil,
+  Play,
+  ShieldCheck,
   Terminal,
   Trash2,
 } from "@lucide/vue";
+import type { RunnerTarget } from "@/components/collections/CollectionRunnerModal.vue";
 import type { MoveTargetDescriptor } from "@/components/collections/MoveNodeModal.vue";
+import type { NodeAuthTarget } from "@/components/collections/NodeAuthModal.vue";
 import AppContextMenu, { type ContextMenuAction } from "@/components/common/AppContextMenu.vue";
 import MethodBadge from "@/components/common/MethodBadge.vue";
 import { buildCurlCommand } from "@/composables/useCurlExport";
@@ -31,6 +35,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   move: [descriptor: MoveTargetDescriptor];
+  "edit-auth": [target: NodeAuthTarget];
+  "run-folder": [target: RunnerTarget];
 }>();
 
 const collectionsStore = useCollectionsStore();
@@ -172,6 +178,31 @@ const folderContextItems = computed<ContextMenuAction[]>(() => [
     onSelect: startCreateSubfolder,
   },
   { type: "separator", id: "sep-1" },
+  {
+    id: "run-folder",
+    label: "Run Folder...",
+    icon: Play,
+    onSelect: () => {
+      emit("run-folder", {
+        collectionId: props.node.folder.collectionId,
+        folderId: props.node.folder.id,
+        name: props.node.folder.name,
+      });
+    },
+  },
+  {
+    id: "edit-auth",
+    label: "Edit Auth...",
+    icon: ShieldCheck,
+    onSelect: () => {
+      emit("edit-auth", {
+        kind: "folder",
+        id: props.node.folder.id,
+        name: props.node.folder.name,
+        auth: props.node.folder.auth,
+      });
+    },
+  },
   {
     id: "rename",
     label: "Rename Folder",
@@ -380,6 +411,8 @@ function getRequestContextItems(req: SavedRequestSummary): ContextMenuAction[] {
         :node="child"
         :depth="depth + 1"
         @move="emit('move', $event)"
+        @edit-auth="emit('edit-auth', $event)"
+        @run-folder="emit('run-folder', $event)"
       />
 
       <AppContextMenu

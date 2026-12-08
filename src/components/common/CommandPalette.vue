@@ -18,6 +18,7 @@ import AppDialog from "@/components/common/AppDialog.vue";
 import MethodBadge from "@/components/common/MethodBadge.vue";
 import type { SidebarSection } from "@/components/layout/AppShell.vue";
 import { buildCurlCommand } from "@/composables/useCurlExport";
+import { isCurlCommand, parseCurlCommand } from "@/composables/useCurlImport";
 import { formatShortcut } from "@/composables/usePlatform";
 import { toast } from "@/composables/useToast";
 import { useCollectionsStore } from "@/stores/useCollectionsStore";
@@ -166,6 +167,32 @@ const allItems = computed<PaletteItem[]>(() => {
       run: () => {
         emit("sectionChange", "websocket");
         wsStore.createSession();
+      },
+    },
+    {
+      id: "cmd:import-curl-clipboard",
+      group: "Commands",
+      title: "Import cURL from Clipboard",
+      subtitle: "Parse copied cURL command into a new HTTP tab",
+      icon: Terminal,
+      searchHaystack: "import curl paste clipboard new request",
+      run: async () => {
+        const text = await navigator.clipboard.readText();
+        if (!isCurlCommand(text)) {
+          toast.error("No cURL found in clipboard", "Copy a curl command first");
+          return;
+        }
+        try {
+          const { request } = parseCurlCommand(text);
+          emit("sectionChange", "history");
+          tabsStore.openRequestInNewTab(request);
+          toast.success("Imported cURL command", `${request.method} ${request.url}`);
+        } catch (err) {
+          toast.error(
+            "Invalid cURL command",
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       },
     },
     {

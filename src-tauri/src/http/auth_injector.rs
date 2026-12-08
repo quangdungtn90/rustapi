@@ -26,6 +26,7 @@ mod tests {
             auth,
             body: RequestBody::None,
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         }
     }
 

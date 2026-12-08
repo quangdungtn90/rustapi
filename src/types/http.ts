@@ -29,6 +29,7 @@ export type ApiKeyLocation = "header" | "query";
 
 export type AuthConfig =
   | { type: "none" }
+  | { type: "inherit" }
   | { type: "bearer"; token: string }
   | { type: "basic"; username: string; password: string }
   | { type: "apiKey"; key: string; value: string; addTo: ApiKeyLocation }
@@ -54,7 +55,8 @@ export type RequestBody =
   | { type: "text"; content: string; contentType?: string | null }
   | { type: "urlEncoded"; items: KeyValueItem[] }
   | { type: "formData"; items: FormDataItem[] }
-  | { type: "binary"; filePath: string; contentType?: string | null };
+  | { type: "binary"; filePath: string; contentType?: string | null }
+  | { type: "graphql"; query: string; variables: string };
 
 export type ProxyMode = "inherit" | "direct" | "profile" | "custom";
 
@@ -67,6 +69,68 @@ export interface RequestSettings {
   proxyMode?: ProxyMode;
   proxyProfileId?: string | null;
   proxyUrl?: string | null;
+  useCookieJar?: boolean;
+}
+
+export type ExtractorSource = "jsonPath" | "header" | "cookie";
+
+export interface ResponseExtractor {
+  id: string;
+  enabled: boolean;
+  source: ExtractorSource;
+  expression: string;
+  targetVariable: string;
+  isSecret: boolean;
+}
+
+export type AssertionTarget = "status" | "latencyMs" | "jsonPath" | "header" | "body";
+
+export type AssertionOperator =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "notContains"
+  | "lt"
+  | "lte"
+  | "gt"
+  | "gte"
+  | "exists";
+
+export interface ResponseAssertion {
+  id: string;
+  enabled: boolean;
+  target: AssertionTarget;
+  expression: string;
+  operator: AssertionOperator;
+  expected: string;
+}
+
+export interface PostResponseConfig {
+  extractors: ResponseExtractor[];
+  assertions: ResponseAssertion[];
+}
+
+export interface ExtractedVariableResult {
+  extractorId: string;
+  variableName: string;
+  source: ExtractorSource;
+  expression: string;
+  isSecret: boolean;
+  valuePreview: string;
+  updatedEnvName: string | null;
+  success: boolean;
+  message: string | null;
+}
+
+export interface AssertionResult {
+  assertionId: string;
+  passed: boolean;
+  target: AssertionTarget;
+  expression: string;
+  operator: AssertionOperator;
+  expected: string;
+  actual: string | null;
+  message: string;
 }
 
 export interface HttpRequestInput {
@@ -79,6 +143,7 @@ export interface HttpRequestInput {
   auth?: AuthConfig;
   body: RequestBody;
   settings: RequestSettings;
+  postResponse?: PostResponseConfig;
 }
 
 export interface ResponseHeader {
@@ -113,6 +178,7 @@ export interface HttpResponseOutput {
   binaryPreviewDataUrl: string | null;
   bodyKind: ResponseBodyKind;
   contentType: string | null;
+  suggestedFilename?: string | null;
   sizeBytes: number;
   previewBytes: number;
   isTruncated: boolean;
@@ -127,6 +193,8 @@ export interface ExecuteHttpResult {
   response: HttpResponseOutput;
   historyEntry: HistorySummary | null;
   unresolvedVariables?: string[];
+  extractedVariables?: ExtractedVariableResult[];
+  assertionResults?: AssertionResult[];
 }
 
 export interface DownloadResponseOutput {
@@ -203,3 +271,56 @@ export type DownloadProgressEvent =
       code: string;
       message: string;
     };
+
+export type SseStreamEvent =
+  | {
+      type: "started";
+      executionId: string;
+      statusCode: number;
+      contentType: string | null;
+    }
+  | {
+      type: "event";
+      executionId: string;
+      index: number;
+      eventType: string;
+      id: string | null;
+      data: string;
+      elapsedMs: number;
+    }
+  | {
+      type: "completed";
+      executionId: string;
+      statusCode: number;
+      eventCount: number;
+      bytesReceived: number;
+      totalMs: number;
+    }
+  | {
+      type: "cancelled";
+      executionId: string;
+      eventCount: number;
+      bytesReceived: number;
+    }
+  | {
+      type: "failed";
+      executionId: string;
+      code: string;
+      message: string;
+    };
+
+export interface SseStreamSummary {
+  executionId: string;
+  statusCode: number;
+  eventCount: number;
+  bytesReceived: number;
+  totalMs: number;
+}
+
+export interface SseLogItem {
+  index: number;
+  eventType: string;
+  id: string | null;
+  data: string;
+  elapsedMs: number;
+}

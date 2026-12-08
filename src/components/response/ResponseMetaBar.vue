@@ -7,9 +7,12 @@ import {
   Check,
   Copy,
   Download,
+  GitCompareArrows,
   Loader2,
+  Pin,
   X,
 } from "@lucide/vue";
+import ResponseDiffModal from "@/components/response/ResponseDiffModal.vue";
 import StatusBadge from "@/components/common/StatusBadge.vue";
 import {
   formatBytes,
@@ -40,6 +43,7 @@ interface ActiveDownloadState {
 
 const tabsStore = useTabsStore();
 const copied = ref(false);
+const diffModalOpen = ref(false);
 const downloading = ref(false);
 const downloadNote = ref<string | null>(null);
 const downloadNoteError = ref(false);
@@ -77,6 +81,15 @@ const downloadPercent = computed<number | null>(() => {
   return Math.min(100, Math.round((dl.bytesReceived / dl.totalBytes) * 100));
 });
 
+function pinCurrentAsBaseline(): void {
+  const title = tabsStore.getTabDisplayTitle(tabsStore.activeTab);
+  tabsStore.pinBaseline(
+    `${title} (${props.response.statusCode})`,
+    props.getCopyText(),
+  );
+  toast.success("Pinned as Diff baseline", title);
+}
+
 async function copyResponse(): Promise<void> {
   try {
     await navigator.clipboard.writeText(props.getCopyText());
@@ -111,6 +124,7 @@ async function downloadResponse(): Promise<void> {
     const defaultPath = suggestDownloadFilename(
       props.response.finalUrl,
       props.response.contentType,
+      props.response.suggestedFilename,
     );
     const chosen = await saveFileDialog({ defaultPath });
     if (!chosen) return;
@@ -236,6 +250,28 @@ defineExpose({ downloadResponse });
           v-if="!response.isBinary"
           type="button"
           class="btn btn-ghost action-btn"
+          title="Pin this response as Diff baseline"
+          @click="pinCurrentAsBaseline"
+        >
+          <Pin :size="13" />
+          <span>Pin</span>
+        </button>
+
+        <button
+          v-if="!response.isBinary"
+          type="button"
+          class="btn btn-ghost action-btn"
+          title="Compare response against Pinned Baseline or another Tab"
+          @click="diffModalOpen = true"
+        >
+          <GitCompareArrows :size="13" />
+          <span>Diff</span>
+        </button>
+
+        <button
+          v-if="!response.isBinary"
+          type="button"
+          class="btn btn-ghost action-btn"
           title="Copy response body"
           @click="copyResponse"
         >
@@ -299,6 +335,11 @@ defineExpose({ downloadResponse });
         <span>Cancel</span>
       </button>
     </div>
+    <ResponseDiffModal
+      :open="diffModalOpen"
+      :current-text="diffModalOpen ? getCopyText() : ''"
+      @close="diffModalOpen = false"
+    />
   </div>
 </template>
 

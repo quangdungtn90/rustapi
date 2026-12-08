@@ -86,13 +86,21 @@ Bấm `Ctrl+K` (`⌘K`) ở bất kỳ đâu để mở hộp tìm nhanh:
 1. Chọn HTTP Method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`) từ dropdown có mã màu riêng.
 2. Nhập URL (hỗ trợ `{{variables}}`, ví dụ `{{base_url}}/v1/users?page=1`).
    - Nếu nhập `http://` tới địa chỉ không phải `localhost` / `127.0.0.1`, thanh URL hiện nhãn cảnh báo màu vàng **`HTTP`** (nhắc nhở dữ liệu không mã hóa).
-3. Bấm **Send** (`Ctrl+Enter` / `⌘↵`). Trong lúc request đang chạy, nút chuyển thành **Cancel** màu đỏ cho phép hủy tức thì.
+3. Bấm **Send** (`Ctrl+Enter` / `⌘↵`), hoặc bấm mũi tên nhỏ cạnh nút Send để chọn:
+   - **Send & Download**: Stream thẳng toàn bộ response ra đĩa chỉ trong **1 lần gọi API duy nhất** (rất hữu ích khi tải file lớn `PDF`/`ZIP`/`Excel`).
+   - **Send & Stream (SSE)**: Kết nối `text/event-stream` xem từng sự kiện theo thời gian thực (hữu ích cho AI/LLM streaming APIs), có bộ lọc, Copy All và nút **Stop**.
+   Trong lúc request đang chạy, nút chuyển thành **Cancel** màu đỏ cho phép hủy tức thì.
+4. **Smart Paste cURL & Code Snippet Generator**:
+   - Dán trực tiếp lệnh `curl ...` (từ Chrome DevTools / Swagger / Terminal) vào ô nhập URL để tự động điền toàn bộ Method, URL, Params, Headers, Auth và Body.
+   - Bấm nút **`</>` (Code Snippet)** cạnh nút Save để sinh code mẫu cho **7 ngôn ngữ**: `cURL`, `JavaScript (fetch)`, `TypeScript (axios)`, `Python (requests)`, `Rust (reqwest)`, `Go (net/http)`, `C# (HttpClient)` (giữ nguyên `{{variables}}` để không lộ bí mật).
+   - **Tự khôi phục Tab (Session Restore)**: Các tab HTTP đang làm việc dở tự động được lưu nháp vào SQLite (không lưu response nặng) và khôi phục nguyên vẹn khi mở lại ứng dụng.
 
 ### Các tab cấu hình Request
 - **Params**: Đồng bộ **2 chiều** tức thì với chuỗi `?a=1&b=2` trên thanh URL mà vẫn giữ nguyên cú pháp `{{var}}`. Có thể bật/tắt từng dòng bằng checkbox mà không cần xóa.
 - **Headers**: Thêm/sửa/bật/tắt các HTTP request headers.
-- **Auth**: Hỗ trợ 5 chế độ:
+- **Auth**: Hỗ trợ 6 chế độ:
   - `No Auth`: Không chèn xác thực.
+  - `Inherit from Parent`: Tự động kế thừa Auth từ Folder hoặc Collection cha (click chuột phải lên Collection/Folder → **Edit Auth...** để cấu hình 1 lần cho toàn bộ API bên trong).
   - `Bearer Token`: Tự thêm `Authorization: Bearer <token>`.
   - `Basic Auth`: Tự mã hóa chuẩn Base64 `Username:Password`.
   - `API Key`: Chèn vào **Header** hoặc **Query Params** theo tên khóa tùy chỉnh.
@@ -101,11 +109,16 @@ Bấm `Ctrl+K` (`⌘K`) ở bất kỳ đâu để mở hộp tìm nhanh:
 - **Body**:
   - `None`: Không gửi body.
   - `JSON`: Trình soạn thảo CodeMirror 6 với tô màu cú pháp, báo lỗi JSON không hợp lệ, nút **Beautify** tự căn lề, và nút **Expand All / Collapse All** + mũi tên thu gọn từng khối JSON ở lề trái.
+  - `GraphQL`: Trình soạn thảo chia đôi **Query** và **Variables (JSON)**, tự đóng gói thành JSON payload chuẩn kèm `Content-Type: application/json` và hỗ trợ `{{variables}}`.
   - `Text`: Gửi văn bản thô kèm dropdown chọn `Content-Type` (`text/plain`, `application/xml`, `text/html`, `text/csv`, `application/javascript`).
   - `URL Encoded`: Bảng key-value mã hóa chuẩn `application/x-www-form-urlencoded`.
   - `Form Data`: Gửi `multipart/form-data`, mỗi dòng có thể chọn loại **`Text`** hoặc **`File`** (chọn tệp trực tiếp từ máy).
   - `Binary`: Chọn 1 file bất kỳ từ ổ đĩa (hiển thị dung lượng file ngay trên giao diện), Rust stream trực tiếp file lên server kèm `Content-Length` và thanh tiến độ upload trực tiếp.
+- **Post-Response (Extractors & Assertions — chạy thuần Rust)**:
+  - **Extract to Active Environment**: Tự động trích xuất giá trị từ `JSONPath` (vd `$.data.access_token`), `Header` hoặc `Cookie` để lưu thẳng vào biến Environment đang kích hoạt (tích biểu tượng ổ khóa **🔒** để ghi trực tiếp vào **OS Secret Vault**).
+  - **Assertions (Declarative Tests)**: Kiểm tra nhanh `Status Code`, `Latency (ms)`, `JSONPath`, `Header`, `Body` với các toán tử (`==`, `!=`, `contains`, `!contains`, `<`, `<=`, `>`, `>=`, `exists`), hiển thị kết quả Pass/Fail ngay trên tab **Tests** của Response.
 - **Settings (cấu hình riêng cho từng tab)**:
+  - **Automatic Cookie Jar**: Mặc định **BẬT** — tự gửi cookie khớp domain/path/HTTPS từ Cookie Jar và tự lưu `Set-Cookie` từ response vào SQLite.
   - **Request Timeout (ms)**: Để trống để kế thừa mặc định toàn cục (Global Settings), hoặc nhập số tùy chỉnh (`100 – 300.000 ms`).
   - **Follow Redirects & Max Redirects**: Bật/tắt tự theo redirect 3xx và giới hạn số bước nhảy (`0 – 50 hops`).
   - **TLS Certificate Verification**: Mặc định **BẬT**. Chỉ tắt tạm thời khi test chứng chỉ tự ký cục bộ (khuyên dùng tính năng **Custom CA** ở Mục 8 thay vì tắt kiểm tra TLS).
@@ -133,11 +146,14 @@ Sau khi nhận phản hồi, thanh trên cùng hiển thị:
 
 ### Các chế độ xem Response
 - **Body**:
-  - **Pretty**: Tự động format JSON đẹp, tô màu cú pháp, thu gọn/mở rộng từng khối (icon chevron cạnh số dòng), nút **Expand All / Collapse All**, bật/tắt **Word Wrap** và tìm kiếm **`Ctrl+F` / `⌘F`**.
+  - **Pretty**: Tự động format JSON đẹp, tô màu cú pháp, thu gọn/mở rộng từng khối (icon chevron cạnh số dòng), nút **Expand All / Collapse All**, bật/tắt **Word Wrap**, **bộ lọc nhanh JSONPath** (biểu tượng phễu, vd `$.data.items[*].id`) và tìm kiếm **`Ctrl+F` / `⌘F`**.
   - **Raw**: Hiển thị nguyên văn chuỗi phản hồi.
-  - **Preview**: Hiển thị trực tiếp hình ảnh binary (`png`, `jpg`, `webp`, `gif`, `svg`...) hoặc xem trước trang HTML trong **`<iframe sandbox="">`** (vô hiệu hóa hoàn toàn JavaScript và form để đảm bảo an toàn).
+  - **Preview**: Hiển thị trực tiếp hình ảnh binary (`png`, `jpg`, `webp`, `gif`...), SVG độc lập, HTML, hoặc **các thẻ hình ảnh / SVG nhúng trong JSON** (vd `data:image/...` hoặc `<svg>...</svg>`) bên trong **`<iframe sandbox="">`** (vô hiệu hóa hoàn toàn JavaScript và form để đảm bảo an toàn).
 - **Headers**: Danh sách đầy đủ response headers kèm ô lọc nhanh và nút Copy giá trị từng dòng.
 - **Cookies**: Bảng phân tích chi tiết các header `Set-Cookie` (Name, Value, Domain, Path, Expires/Max-Age, Secure, HttpOnly, SameSite).
+- **Tests**: Hiển thị kết quả Pass/Fail của các Assertions và danh sách biến đã trích xuất sang Active Environment / OS Secret Vault.
+- **Response Diff (Pin & Diff)**: Bấm **Pin** trên thanh Response Meta Bar để ghim một phản hồi làm Baseline, sau đó bấm **Diff** trên bất kỳ tab nào khác (hoặc so sánh trực tiếp giữa 2 tab `Dev` vs `Prod`) để xem khác biệt từng dòng (`+` / `-`) kèm tùy chọn *Only changes*.
+- **Tự nhận diện tên file tải về**: Khi server gửi header `Content-Disposition` (`filename*=` chuẩn RFC 5987 hoặc `filename=`), RustAPI tự gợi ý đúng tên tệp gốc khi bấm Save / Download.
 
 ### Tải Response lớn trực tiếp ra đĩa (Streaming Download)
 - Để bảo vệ RAM không bị tràn khi gọi endpoint trả về file hàng chục/trăm MB, RustAPI mặc định chỉ nạp trước **`2 MiB`** vào vùng preview và hiện banner thông báo kèm nút **Download Full Response**.
@@ -159,14 +175,15 @@ Sau khi nhận phản hồi, thanh trên cùng hiển thị:
 
 ### Click chuột phải (Context Menu) trong cây Collections
 Click chuột phải lên bất kỳ **Collection**, **Folder** hoặc **Request** nào để thao tác nhanh:
-- **Trên Collection**: `New Request`, `New Folder`, `Rename Collection`, `Export Postman v2.1`, `Delete Collection`.
-- **Trên Folder**: `New Request`, `New Subfolder`, `Rename Folder`, `Move Folder...` (di chuyển cả cây thư mục con sang thư mục/Collection khác, tự chặn vòng lặp), `Delete Folder`.
+- **Trên Collection**: `New Request`, `New Folder`, **`Run Collection...`** (mở **Collection Runner** chạy tuần tự toàn bộ request với Iterations, Delay, Stop on Failure & Export Report JSON), **`Edit Auth...`** (thiết lập Auth kế thừa), `Rename Collection`, `Export Postman v2.1`, `Delete Collection`.
+- **Trên Folder**: `New Request`, `New Subfolder`, **`Run Folder...`**, **`Edit Auth...`**, `Rename Folder`, `Move Folder...` (di chuyển cả cây thư mục con sang thư mục/Collection khác, tự chặn vòng lặp), `Delete Folder`.
 - **Trên Request**: `Open Request`, **`Copy as cURL`**, `Rename`, `Duplicate`, `Move...`, `Delete Request`.
 
 ### Import & Export
 - **Import**: Bấm nút mũi tên lên (**Import**) ở góc trên phải sidebar Collections để mở menu chọn:
-  1. **Postman Collection v2.1 (`.json`)**: Nhập nguyên cấu trúc thư mục đa cấp, request, headers, auth và body.
-  2. **OpenAPI 3.x / Swagger 2.0 (`.yaml`, `.yml`, `.json`)**:
+  1. **Import cURL**: Dán lệnh cURL nhiều dòng (Bash / CMD / PowerShell) để mở thành tab mới (hoặc dùng `Ctrl+K` → *Import cURL from Clipboard*).
+  2. **Postman Collection v2.1 (`.json`)**: Nhập nguyên cấu trúc thư mục đa cấp, request, headers, auth và body.
+  3. **OpenAPI 3.x / Swagger 2.0 (`.yaml`, `.yml`, `.json`)**:
      - Hỗ trợ chuẩn OpenAPI `3.0.x`, `3.1.x` và Swagger `2.0`.
      - Tự gom request vào các Folder theo `tags`, chuyển `{id}` thành `{{id}}`, giải mã `$ref` nội bộ an toàn (chặn external `$ref` để bảo mật), tự sinh ví dụ JSON/FormData/UrlEncoded body và ánh xạ Security Schemes.
      - Tích chọn **`Create companion Environment (base_url)`** để tự tạo sẵn một Environment đi kèm chứa `base_url` của API spec đó.
@@ -235,6 +252,10 @@ Bấm biểu tượng **Settings (bánh răng)** ở góc dưới trái:
   - Bấm **Import PEM / CRT** để nhập chứng chỉ Root/Intermediate CA nội bộ (`.pem`, `.crt`, `.cer`, hỗ trợ chuỗi nhiều chứng chỉ).
   - Chứng chỉ được **gộp chung** vào kho tin cậy hệ điều hành cho cả HTTP và WebSocket (giúp gọi server nội bộ HTTPS/WSS an toàn mà không cần tắt Verify TLS).
   - Bật/tắt từng chứng chỉ bằng công tắc Switch. RustAPI **từ chối cứng** mọi tệp có chứa `PRIVATE KEY`.
+
+### Tab Cookies (Cookie Jar Manager)
+- Xem, tìm kiếm theo domain/tên, thêm thủ công, xóa từng cookie hoặc **Clear All** toàn bộ cookie lưu trong SQLite Cookie Jar.
+- Cookie đánh dấu `Secure` chỉ bao giờ được gửi qua `https://`, và mọi `Max-Age=0` từ server sẽ tự động xóa cookie tương ứng.
 
 ### Tab Backup & Restore
 - **Backup Database (`.db`)**: Xuất toàn bộ dữ liệu (Collections, Folders, Requests, Environments, History, Settings, Proxy Profiles, CA Certs, WS Presets) ra 1 file `.db` duy nhất nhất quán bằng SQLite `VACUUM INTO`.

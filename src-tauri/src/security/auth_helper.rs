@@ -33,7 +33,7 @@ pub fn apply_auth_to_parts(
     let mut meta = InjectedAuthMeta::default();
 
     match auth {
-        AuthConfig::None => {}
+        AuthConfig::None | AuthConfig::Inherit => {}
         AuthConfig::Bearer { token } => {
             let trimmed = token.trim();
             if !trimmed.is_empty() {

@@ -3,6 +3,7 @@ import { computed } from "vue";
 import AuthEditor from "@/components/request/AuthEditor.vue";
 import BodyEditor from "@/components/request/BodyEditor.vue";
 import KeyValueTable from "@/components/request/KeyValueTable.vue";
+import PostResponseEditor from "@/components/request/PostResponseEditor.vue";
 import RequestSettingsPanel from "@/components/request/RequestSettingsPanel.vue";
 import { useTabsStore, type RequestSubTab } from "@/stores/useTabsStore";
 
@@ -19,6 +20,11 @@ const activeHeaderCount = computed(
 
 const hasBody = computed(() => tab.value.bodyMode !== "none");
 const hasAuth = computed(() => tab.value.auth.type !== "none");
+const postResponseCount = computed(
+  () =>
+    tab.value.postResponse.extractors.filter((e) => e.enabled).length +
+    tab.value.postResponse.assertions.filter((a) => a.enabled).length,
+);
 
 function selectSubTab(next: RequestSubTab): void {
   tab.value.activeSubTab = next;
@@ -76,6 +82,17 @@ function selectSubTab(next: RequestSubTab): void {
         type="button"
         role="tab"
         class="subtab-btn"
+        :class="{ active: tab.activeSubTab === 'postResponse' }"
+        @click="selectSubTab('postResponse')"
+      >
+        Post-Response
+        <span v-if="postResponseCount > 0" class="count-pill mono">{{ postResponseCount }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="subtab-btn"
         :class="{ active: tab.activeSubTab === 'settings' }"
         @click="selectSubTab('settings')"
       >
@@ -103,6 +120,8 @@ function selectSubTab(next: RequestSubTab): void {
       <BodyEditor v-else-if="tab.activeSubTab === 'body'" />
 
       <AuthEditor v-else-if="tab.activeSubTab === 'auth'" />
+
+      <PostResponseEditor v-else-if="tab.activeSubTab === 'postResponse'" />
 
       <RequestSettingsPanel v-else />
     </div>

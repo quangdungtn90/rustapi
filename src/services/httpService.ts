@@ -7,6 +7,8 @@ import type {
   FileMetadataOutput,
   HttpRequestInput,
   HttpTransferProgressEvent,
+  SseStreamEvent,
+  SseStreamSummary,
 } from "@/types/http";
 
 export function executeHttpRequest(
@@ -40,6 +42,18 @@ export function downloadHttpResponse(
     input,
     filePath,
     onProgress: channel,
+  });
+}
+
+export function streamHttpSse(
+  input: HttpRequestInput,
+  onEvent?: (event: SseStreamEvent) => void,
+): Promise<SseStreamSummary> {
+  const channel = new Channel<SseStreamEvent>();
+  channel.onmessage = onEvent ?? (() => {});
+  return invokeCommand<SseStreamSummary>("stream_http_sse", {
+    input,
+    onEvent: channel,
   });
 }
 

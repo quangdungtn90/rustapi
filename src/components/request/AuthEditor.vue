@@ -35,6 +35,7 @@ watch(
 
 const AUTH_OPTIONS: SelectOption[] = [
   { value: "none", label: "No Auth" },
+  { value: "inherit", label: "Inherit from Parent" },
   { value: "bearer", label: "Bearer Token" },
   { value: "basic", label: "Basic Auth" },
   { value: "apiKey", label: "API Key" },
@@ -52,6 +53,9 @@ function setAuthType(nextType: AuthType): void {
   switch (nextType) {
     case "none":
       tab.value.auth = { type: "none" };
+      break;
+    case "inherit":
+      tab.value.auth = { type: "inherit" };
       break;
     case "bearer":
       tab.value.auth = { type: "bearer", token: "" };
@@ -118,6 +122,8 @@ const previewLine = computed<string | null>(() => {
   switch (auth.type) {
     case "none":
       return null;
+    case "inherit":
+      return "Inherits auth from parent Folder or Collection";
     case "bearer":
       return auth.token.trim()
         ? "Header: Authorization: Bearer ••••••••"
@@ -158,6 +164,11 @@ const previewLine = computed<string | null>(() => {
 
     <div v-if="tab.auth.type === 'none'" class="empty-auth">
       This request does not use an authentication helper.
+    </div>
+
+    <div v-else-if="tab.auth.type === 'inherit'" class="empty-auth">
+      This request inherits authentication from its parent Folder or Collection when executed.
+      Right-click any Collection or Folder in the sidebar → <strong>Edit Auth...</strong> to configure it.
     </div>
 
     <div v-else-if="tab.auth.type === 'customHeaders'" class="custom-headers-wrap">

@@ -1,5 +1,11 @@
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { defineStore } from "pinia";
-import { computed, markRaw, ref } from "vue";
+import { computed, markRaw, ref, watch } from "vue";
+import {
+  formatBytes,
+  formatDuration,
+  suggestDownloadFilename,
+} from "@/composables/useFormatters";
 import {
   applyParamsToUrl,
   createKeyValueRow,
@@ -10,23 +16,44 @@ import {
 } from "@/composables/useQuerySync";
 import { toast } from "@/composables/useToast";
 import { saveRequest } from "@/services/collectionService";
-import { cancelHttpRequest, executeHttpRequest } from "@/services/httpService";
-import { IpcError } from "@/services/ipc";
+import {
+  cancelHttpRequest,
+  downloadHttpResponse,
+  executeHttpRequest,
+  streamHttpSse,
+} from "@/services/httpService";
+import { IpcError, isTauriRuntime } from "@/services/ipc";
+import {
+  getWorkspaceSession,
+  saveWorkspaceSession,
+} from "@/services/settingsService";
+import { useEnvironmentStore } from "@/stores/useEnvironmentStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import type { SavedRequest, SaveRequestInput } from "@/types/collection";
 import type { HistorySummary } from "@/types/history";
 import type {
+  AssertionResult,
   AuthConfig,
+  ExtractedVariableResult,
   FormDataItem,
   HttpMethod,
   HttpRequestInput,
   HttpResponseOutput,
+  PostResponseConfig,
   RequestBody,
   RequestSettings,
+  SseLogItem,
 } from "@/types/http";
 
-export type BodyMode = "none" | "json" | "text" | "urlEncoded" | "formData" | "binary";
-export type RequestSubTab = "params" | "headers" | "body" | "auth" | "settings";
+export type BodyMode =
+  | "none"
+  | "json"
+  | "graphql"
+  | "text"
+  | "urlEncoded"
+  | "formData"
+  | "binary";
+export type RequestSubTab = "params" | "headers" | "body" | "auth" | "postResponse" | "settings";
 
 export interface FormDataRow {
   id: string;
@@ -49,6 +76,8 @@ export interface HttpTransferProgressState {
   previewCapBytes: number | null;
   statusCode: number | null;
   ttfbMs: number | null;
+  bytesPerSec?: number | null;
+  targetFilePath?: string | null;
 }
 
 export interface RequestTab {
@@ -64,6 +93,8 @@ export interface RequestTab {
   auth: AuthConfig;
   bodyMode: BodyMode;
   jsonBody: string;
+  graphqlQuery: string;
+  graphqlVariables: string;
   textBody: string;
   textContentType: string;
   urlEncodedItems: KeyValueRow[];
@@ -71,12 +102,18 @@ export interface RequestTab {
   binaryFilePath: string;
   binaryContentType: string;
   settings: RequestSettings;
+  postResponse: PostResponseConfig;
   activeSubTab: RequestSubTab;
   isLoading: boolean;
   activeExecutionId: string | null;
   transferProgress: HttpTransferProgressState | null;
   response: HttpResponseOutput | null;
   unresolvedVariables: string[];
+  extractedVariables: ExtractedVariableResult[];
+  assertionResults: AssertionResult[];
+  sseStatus: "idle" | "streaming" | "completed" | "cancelled" | "error";
+  sseStatusCode: number | null;
+  sseEvents: SseLogItem[];
   error: RequestErrorState | null;
   dirty: boolean;
   isSaving: boolean;
@@ -119,6 +156,8 @@ function createEmptyTab(): RequestTab {
     auth: { type: "none" },
     bodyMode: "none",
     jsonBody: "{\n  \n}",
+    graphqlQuery: "query {\n  \n}",
+    graphqlVariables: "{\n  \n}",
     textBody: "",
     textContentType: "text/plain; charset=utf-8",
     urlEncodedItems: [createKeyValueRow()],
@@ -134,6 +173,11 @@ function createEmptyTab(): RequestTab {
       proxyMode: "inherit",
       proxyProfileId: null,
       proxyUrl: null,
+      useCookieJar: true,
+    },
+    postResponse: {
+      extractors: [],
+      assertions: [],
     },
     activeSubTab: "params",
     isLoading: false,
@@ -141,6 +185,11 @@ function createEmptyTab(): RequestTab {
     transferProgress: null,
     response: null,
     unresolvedVariables: [],
+    extractedVariables: [],
+    assertionResults: [],
+    sseStatus: "idle",
+    sseStatusCode: null,
+    sseEvents: [],
     error: null,
     dirty: false,
     isSaving: false,
@@ -154,6 +203,12 @@ function buildRequestBody(tab: RequestTab): RequestBody {
       return { type: "none" };
     case "json":
       return { type: "json", content: tab.jsonBody };
+    case "graphql":
+      return {
+        type: "graphql",
+        query: tab.graphqlQuery,
+        variables: tab.graphqlVariables,
+      };
     case "text":
       return {
         type: "text",
@@ -194,6 +249,11 @@ function applyBodyToTab(tab: RequestTab, body: RequestBody): void {
     case "json":
       tab.bodyMode = "json";
       tab.jsonBody = body.content;
+      break;
+    case "graphql":
+      tab.bodyMode = "graphql";
+      tab.graphqlQuery = body.query;
+      tab.graphqlVariables = body.variables;
       break;
     case "text":
       tab.bodyMode = "text";
@@ -245,6 +305,11 @@ export const useTabsStore = defineStore("tabs", () => {
   const tabs = ref<RequestTab[]>([initialTab]);
   const activeTabId = ref<string>(initialTab.id);
   const saveModalTabId = ref<string | null>(null);
+  const pinnedBaseline = ref<{ label: string; body: string } | null>(null);
+
+  function pinBaseline(label: string, body: string): void {
+    pinnedBaseline.value = { label, body };
+  }
 
   const historyListeners = new Set<(entry: HistorySummary) => void>();
   const savedListeners = new Set<(saved: SavedRequest) => void>();
@@ -340,6 +405,8 @@ export const useTabsStore = defineStore("tabs", () => {
       auth: JSON.parse(JSON.stringify(source.auth)),
       bodyMode: source.bodyMode,
       jsonBody: source.jsonBody,
+      graphqlQuery: source.graphqlQuery,
+      graphqlVariables: source.graphqlVariables,
       textBody: source.textBody,
       textContentType: source.textContentType,
       urlEncodedItems: source.urlEncodedItems.map((r) =>
@@ -351,6 +418,16 @@ export const useTabsStore = defineStore("tabs", () => {
       })),
       binaryFilePath: source.binaryFilePath,
       settings: { ...source.settings },
+      postResponse: {
+        extractors: source.postResponse.extractors.map((e) => ({
+          ...e,
+          id: crypto.randomUUID(),
+        })),
+        assertions: source.postResponse.assertions.map((a) => ({
+          ...a,
+          id: crypto.randomUUID(),
+        })),
+      },
       activeSubTab: source.activeSubTab,
       dirty: true,
     };
@@ -382,6 +459,7 @@ export const useTabsStore = defineStore("tabs", () => {
     const tab = tabs.value.find((t) => t.id === tabId);
     if (!tab) return;
     tab.dirty = true;
+    scheduleSessionSave();
 
     const settingsStore = useSettingsStore();
     if (
@@ -436,6 +514,10 @@ export const useTabsStore = defineStore("tabs", () => {
       auth: tab.auth,
       body: buildRequestBody(tab),
       settings: { ...tab.settings },
+      postResponse: {
+        extractors: tab.postResponse.extractors.map((e) => ({ ...e })),
+        assertions: tab.postResponse.assertions.map((a) => ({ ...a })),
+      },
     };
   }
 
@@ -459,6 +541,7 @@ export const useTabsStore = defineStore("tabs", () => {
       auth: req.auth ?? { type: "none" },
       body: req.body,
       settings: req.settings,
+      postResponse: req.postResponse,
     };
   }
 
@@ -583,9 +666,15 @@ export const useTabsStore = defineStore("tabs", () => {
     ];
     tab.auth = saved.auth ?? { type: "none" };
     tab.settings = { ...tab.settings, ...saved.settings };
+    tab.postResponse = {
+      extractors: (saved.postResponse?.extractors ?? []).map((e) => ({ ...e })),
+      assertions: (saved.postResponse?.assertions ?? []).map((a) => ({ ...a })),
+    };
     applyBodyToTab(tab, saved.body);
     tab.response = null;
     tab.unresolvedVariables = [];
+    tab.extractedVariables = [];
+    tab.assertionResults = [];
     tab.error = null;
     tab.dirty = false;
     tab.lastSavedAt = saved.updatedAt;
@@ -647,6 +736,9 @@ export const useTabsStore = defineStore("tabs", () => {
       ttfbMs: null,
     };
     tab.error = null;
+    tab.sseStatus = "idle";
+    tab.sseEvents = [];
+    tab.sseStatusCode = null;
 
     const input = buildRequestInput(tab, executionId);
 
@@ -699,7 +791,14 @@ export const useTabsStore = defineStore("tabs", () => {
       // Avoid deep Vue Proxy wrapping on potentially large response payloads
       tab.response = markRaw(result.response);
       tab.unresolvedVariables = result.unresolvedVariables ?? [];
+      tab.extractedVariables = result.extractedVariables ?? [];
+      tab.assertionResults = result.assertionResults ?? [];
       tab.error = null;
+
+      if (tab.extractedVariables.some((e) => e.success)) {
+        const envStore = useEnvironmentStore();
+        void envStore.load();
+      }
 
       if (result.historyEntry) {
         for (const listener of historyListeners) {
@@ -724,6 +823,187 @@ export const useTabsStore = defineStore("tabs", () => {
     }
   }
 
+  async function sendAndDownload(tabId?: string): Promise<void> {
+    const tab = tabId ? tabs.value.find((t) => t.id === tabId) : activeTab.value;
+    if (!tab) return;
+
+    if (tab.isLoading) {
+      await cancelRequest(tab.id);
+      return;
+    }
+
+    const trimmedUrl = tab.url.trim();
+    if (!trimmedUrl) {
+      tab.error = { code: "VALIDATION_ERROR", message: "Please enter a request URL." };
+      return;
+    }
+
+    const defaultPath = suggestDownloadFilename(trimmedUrl, null);
+    const chosen = await saveFileDialog({ defaultPath });
+    if (!chosen) return;
+
+    const executionId = crypto.randomUUID();
+    tab.isLoading = true;
+    tab.activeExecutionId = executionId;
+    tab.error = null;
+    tab.transferProgress = {
+      phase: "downloading",
+      bytesTransferred: 0,
+      totalBytes: null,
+      previewCapBytes: null,
+      statusCode: null,
+      ttfbMs: null,
+      bytesPerSec: 0,
+      targetFilePath: chosen,
+    };
+
+    const input = buildRequestInput(tab, executionId);
+
+    try {
+      const out = await downloadHttpResponse(input, chosen, (event) => {
+        if (tab.activeExecutionId !== executionId) return;
+        switch (event.type) {
+          case "started":
+            tab.transferProgress = {
+              phase: "downloading",
+              bytesTransferred: 0,
+              totalBytes: event.totalBytes,
+              previewCapBytes: null,
+              statusCode: event.statusCode,
+              ttfbMs: null,
+              bytesPerSec: 0,
+              targetFilePath: chosen,
+            };
+            break;
+          case "progress":
+            tab.transferProgress = {
+              phase: "downloading",
+              bytesTransferred: event.bytesReceived,
+              totalBytes: event.totalBytes,
+              previewCapBytes: null,
+              statusCode: tab.transferProgress?.statusCode ?? null,
+              ttfbMs: null,
+              bytesPerSec: event.bytesPerSec,
+              targetFilePath: chosen,
+            };
+            break;
+        }
+      });
+
+      const fileName = chosen.split(/[\\/]/).pop() || chosen;
+      toast.success(
+        `Downloaded ${formatBytes(out.bytesWritten)}`,
+        `${fileName} (${out.statusCode} · ${formatDuration(out.totalMs)})`,
+      );
+    } catch (err: unknown) {
+      if (err instanceof IpcError && err.code === "CANCELLED") {
+        toast.info("Download cancelled");
+      } else if (err instanceof IpcError) {
+        tab.error = { code: err.code, message: err.message };
+      } else {
+        tab.error = {
+          code: "DOWNLOAD_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    } finally {
+      if (tab.activeExecutionId === executionId) {
+        tab.isLoading = false;
+        tab.activeExecutionId = null;
+        tab.transferProgress = null;
+      }
+    }
+  }
+
+  const MAX_SSE_EVENTS = 1000;
+
+  async function sendAsSse(tabId?: string): Promise<void> {
+    const tab = tabId ? tabs.value.find((t) => t.id === tabId) : activeTab.value;
+    if (!tab) return;
+
+    if (tab.isLoading) {
+      await cancelRequest(tab.id);
+      return;
+    }
+
+    const trimmedUrl = tab.url.trim();
+    if (!trimmedUrl) {
+      tab.error = { code: "VALIDATION_ERROR", message: "Please enter a request URL." };
+      return;
+    }
+
+    const executionId = crypto.randomUUID();
+    tab.isLoading = true;
+    tab.activeExecutionId = executionId;
+    tab.error = null;
+    tab.response = null;
+    tab.sseStatus = "streaming";
+    tab.sseStatusCode = null;
+    tab.sseEvents = [];
+
+    const input = buildRequestInput(tab, executionId);
+    try {
+      const summary = await streamHttpSse(input, (event) => {
+        if (tab.activeExecutionId !== executionId) return;
+        switch (event.type) {
+          case "started":
+            tab.sseStatusCode = event.statusCode;
+            break;
+          case "event":
+            tab.sseEvents.push({
+              index: event.index,
+              eventType: event.eventType,
+              id: event.id,
+              data: event.data,
+              elapsedMs: event.elapsedMs,
+            });
+            if (tab.sseEvents.length > MAX_SSE_EVENTS) {
+              tab.sseEvents.splice(0, tab.sseEvents.length - MAX_SSE_EVENTS);
+            }
+            break;
+          case "completed":
+            tab.sseStatus = "completed";
+            tab.sseStatusCode = event.statusCode;
+            break;
+          case "cancelled":
+            tab.sseStatus = "cancelled";
+            break;
+          case "failed":
+            tab.sseStatus = "error";
+            break;
+        }
+      });
+      tab.sseStatus = "completed";
+      tab.sseStatusCode = summary.statusCode;
+      toast.success("SSE stream completed", `${summary.eventCount} event(s) received`);
+    } catch (err: unknown) {
+      if (err instanceof IpcError && err.code === "CANCELLED") {
+        tab.sseStatus = "cancelled";
+        toast.info("SSE stream stopped");
+      } else {
+        tab.sseStatus = "error";
+        tab.error = {
+          code: err instanceof IpcError ? err.code : "SSE_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    } finally {
+      if (tab.activeExecutionId === executionId) {
+        tab.isLoading = false;
+        tab.activeExecutionId = null;
+        tab.transferProgress = null;
+      }
+    }
+  }
+
+  function clearSseEvents(tabId?: string): void {
+    const tab = tabId ? tabs.value.find((t) => t.id === tabId) : activeTab.value;
+    if (!tab) return;
+    tab.sseEvents = [];
+    tab.sseStatus = "idle";
+    tab.sseStatusCode = null;
+  }
+
   async function cancelRequest(tabId?: string): Promise<void> {
     const tab = tabId ? tabs.value.find((t) => t.id === tabId) : activeTab.value;
     if (!tab?.activeExecutionId) return;
@@ -732,6 +1012,25 @@ export const useTabsStore = defineStore("tabs", () => {
     } catch (err) {
       console.warn("Cancel request failed:", err);
     }
+  }
+
+  function applyRequestSnapshotToTab(tabId: string, snapshot: HttpRequestInput): void {
+    const tab = tabs.value.find((t) => t.id === tabId);
+    if (!tab) return;
+    tab.method = snapshot.method;
+    tab.queryParams = [
+      ...snapshot.queryParams.map((p) => createKeyValueRow(p.key, p.value, p.enabled)),
+      createKeyValueRow(),
+    ];
+    tab.url = applyParamsToUrl(snapshot.url, tab.queryParams);
+    tab.headers = [
+      ...snapshot.headers.map((h) => createKeyValueRow(h.key, h.value, h.enabled)),
+      createKeyValueRow(),
+    ];
+    tab.auth = snapshot.auth ?? { type: "none" };
+    tab.settings = { ...tab.settings, ...snapshot.settings };
+    applyBodyToTab(tab, snapshot.body);
+    markDirty(tab.id);
   }
 
   function openRequestInNewTab(snapshot: HttpRequestInput, title?: string): RequestTab {
@@ -758,11 +1057,258 @@ export const useTabsStore = defineStore("tabs", () => {
     return tab;
   }
 
+  // ── Session Persistence (SQLite) ────────────────────────────────────────────
+  interface PersistedTabDraft {
+    id: string;
+    customTitle: string | null;
+    requestId: string | null;
+    collectionId: string | null;
+    folderId: string | null;
+    method: HttpMethod;
+    url: string;
+    queryParams: { key: string; value: string; enabled: boolean }[];
+    headers: { key: string; value: string; enabled: boolean }[];
+    auth: AuthConfig;
+    bodyMode: BodyMode;
+    jsonBody: string;
+    graphqlQuery?: string;
+    graphqlVariables?: string;
+    textBody: string;
+    textContentType: string;
+    urlEncodedItems: { key: string; value: string; enabled: boolean }[];
+    formDataItems: {
+      kind: "text" | "file";
+      key: string;
+      value: string;
+      filePath: string;
+      enabled: boolean;
+    }[];
+    binaryFilePath: string;
+    binaryContentType: string;
+    settings: RequestSettings;
+    postResponse?: PostResponseConfig;
+    activeSubTab: RequestSubTab;
+    dirty: boolean;
+    lastSavedAt: string | null;
+  }
+
+  interface PersistedWorkspaceSession {
+    version: 1;
+    activeTabId: string;
+    tabs: PersistedTabDraft[];
+  }
+
+  const MAX_PERSISTED_TABS = 30;
+  const MAX_PERSISTED_BODY_CHARS = 256 * 1024;
+  const SESSION_SAVE_DEBOUNCE_MS = 1000;
+
+  let sessionReady = false;
+  let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPersistedJson = "";
+
+  function serializeSession(): string {
+    const persistedTabs: PersistedTabDraft[] = tabs.value
+      .slice(0, MAX_PERSISTED_TABS)
+      .map((t) => ({
+        id: t.id,
+        customTitle: t.customTitle,
+        requestId: t.requestId,
+        collectionId: t.collectionId,
+        folderId: t.folderId,
+        method: t.method,
+        url: t.url,
+        queryParams: t.queryParams
+          .filter((r) => r.key !== "" || r.value !== "")
+          .map(({ key, value, enabled }) => ({ key, value, enabled })),
+        headers: t.headers
+          .filter((r) => r.key !== "" || r.value !== "")
+          .map(({ key, value, enabled }) => ({ key, value, enabled })),
+        auth: t.auth,
+        bodyMode: t.bodyMode,
+        jsonBody:
+          t.jsonBody.length > MAX_PERSISTED_BODY_CHARS
+            ? t.jsonBody.slice(0, MAX_PERSISTED_BODY_CHARS)
+            : t.jsonBody,
+        graphqlQuery: t.graphqlQuery,
+        graphqlVariables: t.graphqlVariables,
+        textBody:
+          t.textBody.length > MAX_PERSISTED_BODY_CHARS
+            ? t.textBody.slice(0, MAX_PERSISTED_BODY_CHARS)
+            : t.textBody,
+        textContentType: t.textContentType,
+        urlEncodedItems: t.urlEncodedItems
+          .filter((r) => r.key !== "" || r.value !== "")
+          .map(({ key, value, enabled }) => ({ key, value, enabled })),
+        formDataItems: t.formDataItems
+          .filter((r) => r.key !== "" || r.value !== "" || r.filePath !== "")
+          .map(({ kind, key, value, filePath, enabled }) => ({
+            kind,
+            key,
+            value,
+            filePath,
+            enabled,
+          })),
+        binaryFilePath: t.binaryFilePath,
+        binaryContentType: t.binaryContentType,
+        settings: t.settings,
+        postResponse: t.postResponse,
+        activeSubTab: t.activeSubTab,
+        dirty: t.dirty,
+        lastSavedAt: t.lastSavedAt,
+      }));
+
+    const payload: PersistedWorkspaceSession = {
+      version: 1,
+      activeTabId: activeTabId.value,
+      tabs: persistedTabs,
+    };
+    return JSON.stringify(payload);
+  }
+
+  async function flushSessionNow(): Promise<void> {
+    if (!sessionReady || !isTauriRuntime()) return;
+    if (sessionSaveTimer !== null) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    const serialized = serializeSession();
+    if (serialized === lastPersistedJson) return;
+    try {
+      await saveWorkspaceSession(serialized);
+      lastPersistedJson = serialized;
+    } catch (err) {
+      console.warn("Failed to persist workspace session:", err);
+    }
+  }
+
+  function scheduleSessionSave(): void {
+    if (!sessionReady || !isTauriRuntime()) return;
+    if (sessionSaveTimer !== null) {
+      clearTimeout(sessionSaveTimer);
+    }
+    sessionSaveTimer = setTimeout(() => {
+      sessionSaveTimer = null;
+      void flushSessionNow();
+    }, SESSION_SAVE_DEBOUNCE_MS);
+  }
+
+  async function restoreSession(): Promise<void> {
+    if (!isTauriRuntime()) {
+      sessionReady = true;
+      return;
+    }
+    try {
+      const raw = await getWorkspaceSession();
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSession>;
+        if (parsed.version === 1 && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+          const restored: RequestTab[] = parsed.tabs
+            .slice(0, MAX_PERSISTED_TABS)
+            .map((draft) => {
+              const base = createEmptyTab();
+              if (typeof draft.id === "string" && draft.id.trim()) {
+                base.id = draft.id;
+                const num = Number.parseInt(draft.id.replace(/^tab-/, ""), 10);
+                if (Number.isFinite(num) && num >= tabCounter) {
+                  tabCounter = num + 1;
+                }
+              }
+              base.customTitle = draft.customTitle ?? null;
+              base.requestId = draft.requestId ?? null;
+              base.collectionId = draft.collectionId ?? null;
+              base.folderId = draft.folderId ?? null;
+              base.method = draft.method ?? "GET";
+              base.url = draft.url ?? "";
+              base.queryParams = [
+                ...(draft.queryParams ?? []).map((p) =>
+                  createKeyValueRow(p.key, p.value, p.enabled),
+                ),
+                createKeyValueRow(),
+              ];
+              base.headers = [
+                ...(draft.headers ?? []).map((h) =>
+                  createKeyValueRow(h.key, h.value, h.enabled),
+                ),
+                createKeyValueRow(),
+              ];
+              base.auth = draft.auth ?? { type: "none" };
+              base.bodyMode = draft.bodyMode ?? "none";
+              base.jsonBody = draft.jsonBody ?? "{\n  \n}";
+              base.graphqlQuery = draft.graphqlQuery ?? "query {\n  \n}";
+              base.graphqlVariables = draft.graphqlVariables ?? "{\n  \n}";
+              base.textBody = draft.textBody ?? "";
+              base.textContentType = draft.textContentType ?? "text/plain; charset=utf-8";
+              base.urlEncodedItems = [
+                ...(draft.urlEncodedItems ?? []).map((i) =>
+                  createKeyValueRow(i.key, i.value, i.enabled),
+                ),
+                createKeyValueRow(),
+              ];
+              base.formDataItems = [
+                ...(draft.formDataItems ?? []).map((i) =>
+                  createFormDataRow(i.kind, i.key, i.value, i.filePath, i.enabled),
+                ),
+                createFormDataRow(),
+              ];
+              base.binaryFilePath = draft.binaryFilePath ?? "";
+              base.binaryContentType = draft.binaryContentType ?? "application/octet-stream";
+              base.settings = { ...base.settings, ...(draft.settings ?? {}) };
+              base.postResponse = {
+                extractors: (draft.postResponse?.extractors ?? []).map((e) => ({ ...e })),
+                assertions: (draft.postResponse?.assertions ?? []).map((a) => ({ ...a })),
+              };
+              base.activeSubTab = draft.activeSubTab ?? "params";
+              base.dirty = Boolean(draft.dirty);
+              base.lastSavedAt = draft.lastSavedAt ?? null;
+              return base;
+            });
+
+          tabs.value = restored;
+          const hasActive = restored.some((t) => t.id === parsed.activeTabId);
+          activeTabId.value = hasActive ? parsed.activeTabId! : restored[0]!.id;
+          lastPersistedJson = serializeSession();
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to restore workspace session:", err);
+    } finally {
+      sessionReady = true;
+    }
+  }
+
+  watch(
+    () => [
+      activeTabId.value,
+      tabs.value.map((t) => [
+        t.id,
+        t.customTitle,
+        t.requestId,
+        t.method,
+        t.url,
+        t.bodyMode,
+        t.jsonBody.length,
+        t.textBody.length,
+        t.binaryFilePath,
+        t.activeSubTab,
+        t.dirty,
+        t.headers.length,
+        t.queryParams.length,
+        t.auth.type,
+      ]),
+    ],
+    () => {
+      scheduleSessionSave();
+    },
+    { deep: true },
+  );
+
   return {
     tabs,
     activeTabId,
     activeTab,
     saveModalTabId,
+    pinnedBaseline,
+    pinBaseline,
     getTabDisplayTitle,
     createTab,
     setActiveTab,
@@ -782,8 +1328,14 @@ export const useTabsStore = defineStore("tabs", () => {
     syncSavedRequestMeta,
     detachMissingRequests,
     sendRequest,
+    sendAndDownload,
+    sendAsSse,
+    clearSseEvents,
     cancelRequest,
+    applyRequestSnapshotToTab,
     openRequestInNewTab,
+    restoreSession,
+    flushSessionNow,
     onHistoryRecorded,
     onRequestSaved,
   };

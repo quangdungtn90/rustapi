@@ -94,6 +94,7 @@ async fn bench_http_engine_keepalive_throughput() {
         auth: AuthConfig::None,
         body: RequestBody::None,
         settings: RequestSettings::default(),
+            post_response: Default::default(),
     };
 
     // Warm up TCP keep-alive pool
@@ -222,6 +223,7 @@ async fn bench_streaming_disk_download_50mb() {
                     timeout_ms: Some(60_000),
                     ..RequestSettings::default()
                 },
+            post_response: Default::default(),
             },
             &AppSettings::default(),
             &dest_str,

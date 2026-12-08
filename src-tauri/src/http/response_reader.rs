@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use reqwest::header::{CONTENT_TYPE, SET_COOKIE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
 use reqwest::{Response, Version};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +28,7 @@ pub struct ReadResponseData {
     pub binary_preview_data_url: Option<String>,
     pub body_kind: ResponseBodyKind,
     pub content_type: Option<String>,
+    pub suggested_filename: Option<String>,
     pub size_bytes: u64,
     pub preview_bytes: u64,
     pub is_truncated: bool,
@@ -54,6 +55,12 @@ pub async fn read_response_stream(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
+
+    let suggested_filename = response
+        .headers()
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_disposition_filename);
 
     let mut headers = Vec::with_capacity(response.headers().len());
     let mut cookies = Vec::new();
@@ -164,6 +171,7 @@ pub async fn read_response_stream(
         binary_preview_data_url,
         body_kind,
         content_type,
+        suggested_filename,
         size_bytes,
         preview_bytes,
         is_truncated,
@@ -310,6 +318,104 @@ pub fn parse_set_cookie(raw: &str) -> Option<ResponseCookie> {
     Some(cookie)
 }
 
+/// Extracts and sanitizes a download filename from an HTTP `Content-Disposition` header.
+/// Supports RFC 5987 (`filename*=UTF-8''...`) with precedence over `filename="..."` / `filename=...`.
+pub fn parse_content_disposition_filename(raw: &str) -> Option<String> {
+    let mut filename_star: Option<String> = None;
+    let mut filename_plain: Option<String> = None;
+
+    for segment in raw.split(';').skip(1) {
+        let trimmed = segment.trim();
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key_lower = key.trim().to_ascii_lowercase();
+        let val_trimmed = val.trim();
+
+        if key_lower == "filename*" {
+            // Format: charset'lang'percent-encoded (e.g. UTF-8''my%20file.pdf)
+            let unquoted = val_trimmed.trim_matches('"');
+            let encoded = if let Some((_, rest)) = unquoted.split_once("''") {
+                rest
+            } else if let Some(last_quote) = unquoted.rfind('\'') {
+                &unquoted[last_quote + 1..]
+            } else {
+                unquoted
+            };
+            let decoded = percent_decode_utf8(encoded);
+            if let Some(clean) = sanitize_filename(&decoded) {
+                filename_star = Some(clean);
+            }
+        } else if key_lower == "filename" {
+            let unquoted = val_trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(val_trimmed);
+            let unescaped = unquoted.replace("\\\"", "\"").replace("\\\\", "\\");
+            if let Some(clean) = sanitize_filename(&unescaped) {
+                filename_plain = Some(clean);
+            }
+        }
+    }
+
+    filename_star.or(filename_plain)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn sanitize_filename(raw: &str) -> Option<String> {
+    // Strip any directory prefix sent by a misbehaving or hostile server
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+
+    let mut clean = String::with_capacity(base.len());
+    for ch in base.chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            clean.push('_');
+        } else {
+            clean.push(ch);
+        }
+    }
+
+    let trimmed = clean.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+
+    // Bound length to 180 chars to stay safe on Windows MAX_PATH
+    let bounded: String = trimmed.chars().take(180).collect();
+    Some(bounded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +458,26 @@ mod tests {
                 .as_deref()
                 .is_some_and(|u| u.starts_with("data:image/png;base64,"))
         );
+    }
+
+    #[test]
+    fn parses_content_disposition_plain_and_rfc5987() {
+        assert_eq!(
+            parse_content_disposition_filename("attachment; filename=\"invoice_2026.pdf\"").as_deref(),
+            Some("invoice_2026.pdf")
+        );
+        assert_eq!(
+            parse_content_disposition_filename(
+                "attachment; filename=\"fallback.pdf\"; filename*=UTF-8''b%C3%A1o%20c%C3%A1o.pdf"
+            )
+            .as_deref(),
+            Some("báo cáo.pdf")
+        );
+        // Path traversal must be stripped to safe basename
+        assert_eq!(
+            parse_content_disposition_filename("attachment; filename=\"../../etc/passwd\"").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(parse_content_disposition_filename("inline"), None);
     }
 }

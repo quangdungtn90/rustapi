@@ -1,10 +1,29 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { AlertTriangle, Check, Save, Send, Square } from "@lucide/vue";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Code2,
+  Download,
+  Radio,
+  Save,
+  Send,
+  Square,
+} from "@lucide/vue";
+import {
+  PopoverContent,
+  PopoverPortal,
+  PopoverRoot,
+  PopoverTrigger,
+} from "reka-ui";
 import AppSelect, { type SelectOption } from "@/components/common/AppSelect.vue";
 import AppTooltip from "@/components/common/AppTooltip.vue";
+import CodeSnippetModal from "@/components/common/CodeSnippetModal.vue";
+import { isCurlCommand, parseCurlCommand } from "@/composables/useCurlImport";
 import { formatShortcut } from "@/composables/usePlatform";
 import { isInsecureRemoteHttp } from "@/composables/useQuerySync";
+import { toast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useTabsStore } from "@/stores/useTabsStore";
 import { HTTP_METHODS, type HttpMethod } from "@/types/http";
@@ -13,6 +32,8 @@ const tabsStore = useTabsStore();
 const settingsStore = useSettingsStore();
 
 const urlInputRef = ref<HTMLInputElement | null>(null);
+const sendMenuOpen = ref(false);
+const codeModalOpen = ref(false);
 
 const tab = computed(() => tabsStore.activeTab);
 
@@ -59,6 +80,37 @@ function onUrlInput(event: Event): void {
   tabsStore.updateUrl(tab.value.id, value);
 }
 
+function onUrlPaste(event: ClipboardEvent): void {
+  const text = event.clipboardData?.getData("text") ?? "";
+  if (!isCurlCommand(text)) return;
+  event.preventDefault();
+  try {
+    const { request, warnings } = parseCurlCommand(text);
+    tabsStore.applyRequestSnapshotToTab(tab.value.id, request);
+    toast.success(
+      "Imported cURL into tab",
+      warnings.length > 0
+        ? `${request.method} ${request.url} (${warnings.length} warning)`
+        : `${request.method} ${request.url}`,
+    );
+  } catch (err) {
+    toast.error(
+      "Invalid cURL command",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+function onSendAndDownload(): void {
+  sendMenuOpen.value = false;
+  void tabsStore.sendAndDownload();
+}
+
+function onSendAsSse(): void {
+  sendMenuOpen.value = false;
+  void tabsStore.sendAsSse();
+}
+
 function focusUrl(): void {
   urlInputRef.value?.focus();
   urlInputRef.value?.select();
@@ -92,6 +144,7 @@ defineExpose({ focusUrl });
           spellcheck="false"
           autocomplete="off"
           @input="onUrlInput"
+          @paste="onUrlPaste"
           @keydown.enter.prevent="tabsStore.sendRequest()"
         />
         <span
@@ -103,6 +156,17 @@ defineExpose({ focusUrl });
           <span>HTTP</span>
         </span>
       </div>
+
+      <AppTooltip text="Generate Code Snippet (cURL, JS, Python, Rust, Go, C#)" side="bottom">
+        <button
+          type="button"
+          class="btn code-btn"
+          aria-label="Generate Code Snippet"
+          @click="codeModalOpen = true"
+        >
+          <Code2 :size="14" />
+        </button>
+      </AppTooltip>
 
       <AppTooltip
         :text="
@@ -128,16 +192,62 @@ defineExpose({ focusUrl });
         </button>
       </AppTooltip>
 
-      <AppTooltip v-if="!tab.isLoading" text="Send Request" :shortcut="formatShortcut('Enter')" side="bottom">
-        <button
-          type="button"
-          class="btn btn-primary send-btn"
-          @click="tabsStore.sendRequest()"
-        >
-          <Send :size="13" />
-          <span>Send</span>
-        </button>
-      </AppTooltip>
+      <div v-if="!tab.isLoading" class="send-split">
+        <AppTooltip text="Send Request" :shortcut="formatShortcut('Enter')" side="bottom">
+          <button
+            type="button"
+            class="btn btn-primary send-btn send-main-btn"
+            @click="tabsStore.sendRequest()"
+          >
+            <Send :size="13" />
+            <span>Send</span>
+          </button>
+        </AppTooltip>
+
+        <PopoverRoot v-model:open="sendMenuOpen">
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              class="btn btn-primary send-chevron-btn"
+              title="More send options"
+              aria-label="More send options"
+            >
+              <ChevronDown :size="13" />
+            </button>
+          </PopoverTrigger>
+          <PopoverPortal>
+            <PopoverContent
+              side="bottom"
+              align="end"
+              :side-offset="4"
+              class="send-menu-popover"
+            >
+              <button
+                type="button"
+                class="send-menu-item"
+                @click="onSendAndDownload"
+              >
+                <Download :size="13" />
+                <div class="send-menu-text">
+                  <span>Send &amp; Download</span>
+                  <span class="send-menu-hint">Stream full response directly to disk</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                class="send-menu-item"
+                @click="onSendAsSse"
+              >
+                <Radio :size="13" />
+                <div class="send-menu-text">
+                  <span>Send &amp; Stream (SSE)</span>
+                  <span class="send-menu-hint">Live text/event-stream viewer (AI/LLM APIs)</span>
+                </div>
+              </button>
+            </PopoverContent>
+          </PopoverPortal>
+        </PopoverRoot>
+      </div>
 
       <button
         v-else
@@ -150,6 +260,8 @@ defineExpose({ focusUrl });
         <span>Cancel</span>
       </button>
     </div>
+
+    <CodeSnippetModal :open="codeModalOpen" @close="codeModalOpen = false" />
   </div>
 </template>
 
@@ -225,6 +337,13 @@ defineExpose({ focusUrl });
   flex-shrink: 0;
 }
 
+.code-btn {
+  height: 34px;
+  width: 34px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
 .save-btn {
   height: 34px;
   padding: 0 11px;
@@ -234,9 +353,80 @@ defineExpose({ focusUrl });
   color: var(--text-secondary);
 }
 
+.send-split {
+  display: inline-flex;
+  align-items: stretch;
+  height: 34px;
+  flex-shrink: 0;
+}
+
 .send-btn {
   height: 34px;
   min-width: 86px;
   padding: 0 14px;
+}
+
+.send-main-btn {
+  min-width: 78px;
+  padding: 0 12px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.send-chevron-btn {
+  height: 34px;
+  width: 26px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+}
+</style>
+
+<style>
+.send-menu-popover {
+  z-index: 950;
+  min-width: 230px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.send-menu-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.send-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.send-menu-item svg {
+  margin-top: 2px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.send-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.send-menu-hint {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 </style>

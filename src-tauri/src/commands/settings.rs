@@ -19,3 +19,18 @@ pub async fn update_settings(
     let db = state.db_pool().await;
     settings_repo::save_settings(&db, &settings).await
 }
+
+#[tauri::command]
+pub async fn get_workspace_session(state: State<'_, AppState>) -> AppResult<Option<String>> {
+    let db = state.db_pool().await;
+    settings_repo::get_workspace_session(&db).await
+}
+
+#[tauri::command]
+pub async fn save_workspace_session(
+    state: State<'_, AppState>,
+    session_json: String,
+) -> AppResult<()> {
+    let db = state.db_pool().await;
+    settings_repo::save_workspace_session(&db, &session_json).await
+}

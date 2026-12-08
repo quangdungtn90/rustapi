@@ -130,6 +130,7 @@ mod tests {
                 "app_settings",
                 "ca_certificates",
                 "collections",
+                "cookies",
                 "environment_variables",
                 "environments",
                 "folders",

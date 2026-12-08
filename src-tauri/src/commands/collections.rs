@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
 use tauri::State;
+use tauri::ipc::Channel;
 
 use crate::error::AppResult;
 use crate::models::collection::{
     Collection, CollectionTree, CreateCollectionInput, CreateFolderInput, Folder, MoveFolderInput,
     MoveRequestInput, SaveRequestInput, SavedRequest, UpdateCollectionInput, UpdateFolderInput,
+};
+use crate::services::collection_runner::{
+    self, RunCollectionInput, RunnerProgressEvent, RunnerProgressSink, RunnerSummary,
 };
 use crate::services::collection_service;
 use crate::state::AppState;
@@ -108,4 +114,21 @@ pub async fn duplicate_request(
 pub async fn delete_saved_request(state: State<'_, AppState>, id: String) -> AppResult<bool> {
     let db = state.db_pool().await;
     collection_service::delete_saved_request(&db, &id).await
+}
+
+#[tauri::command]
+pub async fn run_collection_batch(
+    state: State<'_, AppState>,
+    input: RunCollectionInput,
+    on_event: Channel<RunnerProgressEvent>,
+) -> AppResult<RunnerSummary> {
+    let sink: RunnerProgressSink = Arc::new(move |event| {
+        let _ = on_event.send(event);
+    });
+    collection_runner::run_collection_batch(&state, input, Some(sink)).await
+}
+
+#[tauri::command]
+pub fn cancel_collection_run(state: State<'_, AppState>, run_id: String) -> AppResult<bool> {
+    Ok(collection_runner::cancel_run(&state, &run_id))
 }

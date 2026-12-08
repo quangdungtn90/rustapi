@@ -5,10 +5,12 @@ import ResponseBodyViewer from "@/components/response/ResponseBodyViewer.vue";
 import ResponseCookiesTable from "@/components/response/ResponseCookiesTable.vue";
 import ResponseHeadersTable from "@/components/response/ResponseHeadersTable.vue";
 import ResponseMetaBar from "@/components/response/ResponseMetaBar.vue";
+import ResponseSseViewer from "@/components/response/ResponseSseViewer.vue";
+import ResponseTestsPanel from "@/components/response/ResponseTestsPanel.vue";
 import { formatBytes } from "@/composables/useFormatters";
 import { useTabsStore } from "@/stores/useTabsStore";
 
-type ResponseSubTab = "body" | "headers" | "cookies";
+type ResponseSubTab = "body" | "headers" | "cookies" | "tests";
 
 const tabsStore = useTabsStore();
 const tab = computed(() => tabsStore.activeTab);
@@ -80,6 +82,10 @@ const loadingHeadline = computed(() => {
         ? `Headers received (${prog.statusCode}) — reading body...`
         : "Headers received...";
     case "downloading":
+      if (prog.targetFilePath) {
+        const name = prog.targetFilePath.split(/[\\/]/).pop() || prog.targetFilePath;
+        return `Downloading to ${name}...`;
+      }
       return "Streaming response preview...";
     default:
       return "Sending request...";
@@ -97,9 +103,13 @@ const loadingSubtext = computed<string | null>(() => {
   if (prog.phase === "downloading") {
     const cap = prog.previewCapBytes ?? prog.totalBytes;
     const denom = prog.totalBytes && cap ? Math.min(prog.totalBytes, cap) : cap;
-    return denom
+    const sizeText = denom
       ? `${formatBytes(prog.bytesTransferred)} / ${formatBytes(denom)}`
       : `${formatBytes(prog.bytesTransferred)} received`;
+    if (prog.bytesPerSec && prog.bytesPerSec > 0) {
+      return `${sizeText} · ${formatBytes(prog.bytesPerSec)}/s`;
+    }
+    return sizeText;
   }
   if (prog.phase === "headers" && prog.ttfbMs !== null) {
     return `TTFB ${prog.ttfbMs} ms`;
@@ -123,6 +133,20 @@ const loadingPercent = computed<number | null>(() => {
   return null;
 });
 
+const passedAssertionsCount = computed(
+  () => tab.value.assertionResults.filter((a) => a.passed).length,
+);
+
+const totalTestsCount = computed(
+  () => tab.value.assertionResults.length + tab.value.extractedVariables.length,
+);
+
+const allTestsPassed = computed(
+  () =>
+    tab.value.assertionResults.every((a) => a.passed) &&
+    tab.value.extractedVariables.every((e) => e.success),
+);
+
 function triggerDownload(): void {
   void metaBarRef.value?.downloadResponse();
 }
@@ -130,8 +154,18 @@ function triggerDownload(): void {
 
 <template>
   <section class="response-panel">
+    <!-- Live SSE Event Stream State -->
+    <ResponseSseViewer
+      v-if="tab.sseStatus === 'streaming' || tab.sseEvents.length > 0"
+      :status="tab.sseStatus"
+      :status-code="tab.sseStatusCode"
+      :events="tab.sseEvents"
+      @stop="tabsStore.cancelRequest()"
+      @clear="tabsStore.clearSseEvents()"
+    />
+
     <!-- Loading State -->
-    <div v-if="tab.isLoading" class="center-state">
+    <div v-else-if="tab.isLoading" class="center-state">
       <Loader2 :size="20" class="spin accent-icon" />
       <div class="loading-title">{{ loadingHeadline }}</div>
       <div class="loading-elapsed mono">
@@ -209,6 +243,26 @@ function triggerDownload(): void {
             {{ tab.response.cookies.length }}
           </span>
         </button>
+        <button
+          v-if="totalTestsCount > 0"
+          type="button"
+          role="tab"
+          class="subtab-btn"
+          :class="{ active: activeSubTab === 'tests' }"
+          @click="activeSubTab = 'tests'"
+        >
+          Tests
+          <span
+            class="count-pill mono"
+            :class="allTestsPassed ? 'tests-pass-pill' : 'tests-fail-pill'"
+          >
+            {{
+              tab.assertionResults.length > 0
+                ? `${passedAssertionsCount}/${tab.assertionResults.length}`
+                : `${tab.extractedVariables.filter((e) => e.success).length}/${tab.extractedVariables.length}`
+            }}
+          </span>
+        </button>
       </div>
 
       <ResponseBodyViewer
@@ -222,8 +276,13 @@ function triggerDownload(): void {
         :headers="tab.response.headers"
       />
       <ResponseCookiesTable
-        v-else
+        v-else-if="activeSubTab === 'cookies'"
         :cookies="tab.response.cookies"
+      />
+      <ResponseTestsPanel
+        v-else
+        :assertions="tab.assertionResults"
+        :extracted="tab.extractedVariables"
       />
     </template>
 
@@ -385,6 +444,16 @@ function triggerDownload(): void {
   border-radius: 999px;
   background: var(--bg-active);
   color: var(--text-primary);
+}
+
+.tests-pass-pill {
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--status-2xx, #22c55e);
+}
+
+.tests-fail-pill {
+  background: var(--danger-bg);
+  color: var(--danger-text);
 }
 
 .empty-title {

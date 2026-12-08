@@ -67,6 +67,7 @@ pub enum ApiKeyLocation {
 pub enum AuthConfig {
     #[default]
     None,
+    Inherit,
     Bearer {
         #[serde(default)]
         token: String,
@@ -95,6 +96,7 @@ impl AuthConfig {
     pub fn auth_type_str(&self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Inherit => "inherit",
             Self::Bearer { .. } => "bearer",
             Self::Basic { .. } => "basic",
             Self::ApiKey { .. } => "apiKey",
@@ -107,6 +109,7 @@ impl AuthConfig {
     pub fn redacted(&self) -> Self {
         match self {
             Self::None => Self::None,
+            Self::Inherit => Self::Inherit,
             Self::Bearer { token } => Self::Bearer {
                 token: redact_preserving_template(token),
             },
@@ -233,6 +236,12 @@ pub enum RequestBody {
         #[serde(default)]
         content_type: Option<String>,
     },
+    Graphql {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        variables: String,
+    },
 }
 
 impl RequestBody {
@@ -244,6 +253,7 @@ impl RequestBody {
             Self::UrlEncoded { .. } => "urlEncoded",
             Self::FormData { .. } => "formData",
             Self::Binary { .. } => "binary",
+            Self::Graphql { .. } => "graphql",
         }
     }
 }
@@ -270,6 +280,8 @@ pub struct RequestSettings {
     pub proxy_mode: ProxyMode,
     pub proxy_profile_id: Option<String>,
     pub proxy_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub use_cookie_jar: bool,
 }
 
 impl Default for RequestSettings {
@@ -283,8 +295,115 @@ impl Default for RequestSettings {
             proxy_mode: ProxyMode::Inherit,
             proxy_profile_id: None,
             proxy_url: None,
+            use_cookie_jar: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtractorSource {
+    #[default]
+    JsonPath,
+    Header,
+    Cookie,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseExtractor {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source: ExtractorSource,
+    /// JSONPath (e.g. `$.data.token`), header name (e.g. `X-Request-Id`), or cookie name.
+    pub expression: String,
+    /// Environment variable name to write into the active Environment.
+    pub target_variable: String,
+    /// If true (or if the existing variable is secret), writes directly into the OS Secret Vault.
+    #[serde(default)]
+    pub is_secret: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AssertionTarget {
+    #[default]
+    Status,
+    LatencyMs,
+    JsonPath,
+    Header,
+    Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AssertionOperator {
+    #[default]
+    Eq,
+    Neq,
+    Contains,
+    NotContains,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    Exists,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseAssertion {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub target: AssertionTarget,
+    /// Optional expression for `jsonPath` or `header` targets.
+    #[serde(default)]
+    pub expression: String,
+    #[serde(default)]
+    pub operator: AssertionOperator,
+    #[serde(default)]
+    pub expected: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PostResponseConfig {
+    #[serde(default)]
+    pub extractors: Vec<ResponseExtractor>,
+    #[serde(default)]
+    pub assertions: Vec<ResponseAssertion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedVariableResult {
+    pub extractor_id: String,
+    pub variable_name: String,
+    pub source: ExtractorSource,
+    pub expression: String,
+    pub is_secret: bool,
+    /// Redacted (`[SECRET]`) when `is_secret == true`, otherwise truncated preview.
+    pub value_preview: String,
+    pub updated_env_name: Option<String>,
+    pub success: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssertionResult {
+    pub assertion_id: String,
+    pub passed: bool,
+    pub target: AssertionTarget,
+    pub expression: String,
+    pub operator: AssertionOperator,
+    pub expected: String,
+    pub actual: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +426,8 @@ pub struct HttpRequestInput {
     pub body: RequestBody,
     #[serde(default)]
     pub settings: RequestSettings,
+    #[serde(default)]
+    pub post_response: PostResponseConfig,
 }
 
 impl HttpRequestInput {
@@ -373,6 +494,7 @@ pub struct HttpResponseOutput {
     pub binary_preview_data_url: Option<String>,
     pub body_kind: ResponseBodyKind,
     pub content_type: Option<String>,
+    pub suggested_filename: Option<String>,
     pub size_bytes: u64,
     pub preview_bytes: u64,
     pub is_truncated: bool,
@@ -459,6 +581,52 @@ pub enum DownloadProgressEvent {
         code: String,
         message: String,
     },
+}
+
+/// Real-time Server-Sent Events (`text/event-stream`) streaming events for `stream_http_sse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SseStreamEvent {
+    Started {
+        execution_id: String,
+        status_code: u16,
+        content_type: Option<String>,
+    },
+    Event {
+        execution_id: String,
+        index: u64,
+        event_type: String,
+        id: Option<String>,
+        data: String,
+        elapsed_ms: u64,
+    },
+    Completed {
+        execution_id: String,
+        status_code: u16,
+        event_count: u64,
+        bytes_received: u64,
+        total_ms: u64,
+    },
+    Cancelled {
+        execution_id: String,
+        event_count: u64,
+        bytes_received: u64,
+    },
+    Failed {
+        execution_id: String,
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SseStreamSummary {
+    pub execution_id: String,
+    pub status_code: u16,
+    pub event_count: u64,
+    pub bytes_received: u64,
+    pub total_ms: u64,
 }
 
 fn default_true() -> bool {

@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { invokeCommand } from "@/services/ipc";
 import type {
   Collection,
@@ -63,4 +64,64 @@ export function duplicateRequest(id: string): Promise<SavedRequest> {
 
 export function deleteSavedRequest(id: string): Promise<boolean> {
   return invokeCommand<boolean>("delete_saved_request", { id });
+}
+
+export interface RunCollectionInput {
+  runId?: string | null;
+  collectionId: string;
+  folderId?: string | null;
+  iterations?: number;
+  delayMs?: number;
+  stopOnFailure?: boolean;
+}
+
+export interface RunnerStepResult {
+  iteration: number;
+  index: number;
+  totalSteps: number;
+  requestId: string;
+  requestName: string;
+  method: string;
+  url: string;
+  statusCode: number | null;
+  durationMs: number;
+  assertionsPassed: number;
+  assertionsTotal: number;
+  extractedCount: number;
+  passed: boolean;
+  error: string | null;
+}
+
+export interface RunnerSummary {
+  runId: string;
+  totalSteps: number;
+  passedSteps: number;
+  failedSteps: number;
+  totalAssertions: number;
+  passedAssertions: number;
+  totalMs: number;
+  cancelled: boolean;
+  steps: RunnerStepResult[];
+}
+
+export type RunnerProgressEvent =
+  | { type: "started"; runId: string; totalSteps: number; iterations: number }
+  | { type: "stepCompleted"; runId: string; step: RunnerStepResult }
+  | { type: "completed"; runId: string; summary: RunnerSummary }
+  | { type: "cancelled"; runId: string; completedSteps: number };
+
+export function runCollectionBatch(
+  input: RunCollectionInput,
+  onEvent?: (event: RunnerProgressEvent) => void,
+): Promise<RunnerSummary> {
+  const channel = new Channel<RunnerProgressEvent>();
+  channel.onmessage = onEvent ?? (() => {});
+  return invokeCommand<RunnerSummary>("run_collection_batch", {
+    input,
+    onEvent: channel,
+  });
+}
+
+export function cancelCollectionRun(runId: string): Promise<boolean> {
+  return invokeCommand<boolean>("cancel_collection_run", { runId });
 }

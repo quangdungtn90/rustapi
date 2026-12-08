@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Cookie,
   DatabaseBackup,
   Globe,
   HardDriveDownload,
@@ -17,6 +18,7 @@ import {
 import AppDialog from "@/components/common/AppDialog.vue";
 import AppNumberInput from "@/components/common/AppNumberInput.vue";
 import AppSwitch from "@/components/common/AppSwitch.vue";
+import CookieManagerTab from "@/components/settings/CookieManagerTab.vue";
 import NetworkSettingsTab from "@/components/settings/NetworkSettingsTab.vue";
 import { formatBytes } from "@/composables/useFormatters";
 import { osVaultName } from "@/composables/usePlatform";
@@ -31,7 +33,7 @@ import { useSettingsStore } from "@/stores/useSettingsStore";
 import type { RuntimeDiagnostics } from "@/types/ipc";
 import type { AppSettings } from "@/types/settings";
 
-type SettingsModalTab = "general" | "network" | "backup";
+type SettingsModalTab = "general" | "network" | "cookies" | "backup";
 
 const props = defineProps<{
   open: boolean;
@@ -230,6 +232,16 @@ async function confirmRestore(): Promise<void> {
             type="button"
             role="tab"
             class="mtab-btn"
+            :class="{ active: activeTab === 'cookies' }"
+            @click="activeTab = 'cookies'"
+          >
+            <Cookie :size="13" />
+            <span>Cookies</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mtab-btn"
             :class="{ active: activeTab === 'backup' }"
             @click="activeTab = 'backup'"
           >
@@ -421,6 +433,9 @@ async function confirmRestore(): Promise<void> {
               toast.error('Network & TLS error', $event);
             "
           />
+
+          <!-- Cookie Jar Manager -->
+          <CookieManagerTab v-else-if="activeTab === 'cookies'" />
 
           <!-- Database Backup & Restore -->
           <section v-else class="section">

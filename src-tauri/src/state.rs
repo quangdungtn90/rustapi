@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sqlx::SqlitePool;
+use tokio_util::sync::CancellationToken;
 
 use crate::database::pool::DbManager;
 use crate::diagnostics::StartupMetrics;
@@ -17,6 +19,7 @@ pub struct AppState {
     pub ws: Arc<WebSocketManager>,
     pub secrets: Arc<dyn SecretStore>,
     pub startup: StartupMetrics,
+    pub runner_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 impl AppState {
@@ -48,6 +51,7 @@ impl AppState {
             ws: Arc::new(WebSocketManager::new()),
             secrets,
             startup,
+            runner_tokens: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

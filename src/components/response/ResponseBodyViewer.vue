@@ -6,12 +6,19 @@ import {
   ChevronsUpDown,
   Download,
   FileArchive,
+  Filter,
   Search,
   WrapText,
+  X,
 } from "@lucide/vue";
 import AppTooltip from "@/components/common/AppTooltip.vue";
 import AsyncCodeEditor from "@/components/editor/AsyncCodeEditor.vue";
 import { formatBytes, tryPrettyJson } from "@/composables/useFormatters";
+import {
+  buildSandboxedSvgDocument,
+  evaluateJsonPath,
+  extractEmbeddedVisuals,
+} from "@/composables/useJsonTools";
 import { formatShortcut } from "@/composables/usePlatform";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import type { HttpResponseOutput } from "@/types/http";
@@ -31,6 +38,42 @@ const codeEditorRef = ref<InstanceType<typeof AsyncCodeEditor> | null>(null);
 const viewMode = ref<BodyViewMode>("pretty");
 const lineWrap = ref(true);
 const searchNonce = ref(0);
+const filterOpen = ref(false);
+const jsonPathExpr = ref("");
+
+const parsedJson = computed<{ ok: boolean; data: unknown }>(() => {
+  if (props.response.bodyKind !== "json" || props.response.isTruncated) {
+    return { ok: false, data: null };
+  }
+  const trimmed = props.response.body.trim();
+  if (!trimmed) return { ok: false, data: null };
+  try {
+    return { ok: true, data: JSON.parse(trimmed) as unknown };
+  } catch {
+    return { ok: false, data: null };
+  }
+});
+
+const jsonPathResult = computed(() => {
+  const expr = jsonPathExpr.value.trim();
+  if (!expr || !parsedJson.value.ok) return null;
+  return evaluateJsonPath(parsedJson.value.data, expr);
+});
+
+const isStandaloneSvg = computed(() => {
+  const mime = (props.response.contentType ?? "").split(";")[0]?.trim().toLowerCase();
+  if (mime === "image/svg+xml") return true;
+  return /^\s*<svg\b[\s\S]*<\/svg>\s*$/i.test(props.response.body);
+});
+
+const standaloneSvgDoc = computed(() =>
+  isStandaloneSvg.value ? buildSandboxedSvgDocument(props.response.body) : "",
+);
+
+const embeddedVisuals = computed(() => {
+  if (!parsedJson.value.ok) return [];
+  return extractEmbeddedVisuals(parsedJson.value.data);
+});
 
 const prettyResult = computed(() => {
   if (props.response.bodyKind === "json" && !props.response.isTruncated) {
@@ -40,6 +83,15 @@ const prettyResult = computed(() => {
 });
 
 const editorContent = computed(() => {
+  if (viewMode.value === "pretty" && jsonPathResult.value) {
+    if (jsonPathResult.value.error) {
+      return `// JSONPath error: ${jsonPathResult.value.error}`;
+    }
+    if (!jsonPathResult.value.matched) {
+      return "// No match for JSONPath expression";
+    }
+    return JSON.stringify(jsonPathResult.value.value, null, 2) ?? "null";
+  }
   if (viewMode.value === "pretty" && prettyResult.value.valid) {
     return prettyResult.value.formatted;
   }
@@ -59,6 +111,7 @@ const editorLanguage = computed<"json" | "text">(() => {
 watch(
   () => props.response.executionId,
   () => {
+    jsonPathExpr.value = "";
     if (props.response.isBinary && props.response.binaryPreviewDataUrl) {
       viewMode.value = "preview";
     } else if (props.response.bodyKind === "json") {
@@ -69,6 +122,13 @@ watch(
   },
   { immediate: true },
 );
+
+function toggleFilter(): void {
+  filterOpen.value = !filterOpen.value;
+  if (!filterOpen.value) {
+    jsonPathExpr.value = "";
+  }
+}
 
 function openSearch(): void {
   searchNonce.value += 1;
@@ -125,6 +185,11 @@ defineExpose({ getCopyText });
           @click="viewMode = 'preview'"
         >
           Preview
+          <span
+            v-if="embeddedVisuals.length > 0"
+            class="preview-dot"
+            :title="`${embeddedVisuals.length} embedded visual(s) detected`"
+          />
         </button>
       </div>
 
@@ -134,6 +199,18 @@ defineExpose({ getCopyText });
         </span>
 
         <template v-if="editorLanguage === 'json'">
+          <AppTooltip text="Filter with JSONPath (e.g. $.data.items[*].id)" side="bottom">
+            <button
+              type="button"
+              class="tool-btn"
+              :class="{ active: filterOpen || jsonPathExpr.trim().length > 0 }"
+              aria-label="Filter with JSONPath"
+              @click="toggleFilter"
+            >
+              <Filter :size="13" />
+            </button>
+          </AppTooltip>
+
           <AppTooltip text="Expand All JSON Nodes" side="bottom">
             <button
               type="button"
@@ -182,6 +259,42 @@ defineExpose({ getCopyText });
       </div>
     </div>
 
+    <!-- JSONPath Quick Filter Bar -->
+    <div
+      v-if="filterOpen && editorLanguage === 'json' && viewMode === 'pretty' && !response.isBinary"
+      class="jsonpath-bar"
+    >
+      <Filter :size="12" class="jsonpath-ico" />
+      <input
+        v-model="jsonPathExpr"
+        type="text"
+        class="jsonpath-input mono"
+        placeholder="JSONPath filter, e.g. $.data.items[0] or $.users[*].email or $..id"
+        spellcheck="false"
+      />
+      <span
+        v-if="jsonPathResult?.error"
+        class="jsonpath-status err mono"
+      >
+        Invalid path
+      </span>
+      <span
+        v-else-if="jsonPathExpr.trim() && jsonPathResult && !jsonPathResult.matched"
+        class="jsonpath-status warn mono"
+      >
+        No match
+      </span>
+      <button
+        v-if="jsonPathExpr"
+        type="button"
+        class="tool-btn"
+        title="Clear JSONPath filter"
+        @click="jsonPathExpr = ''"
+      >
+        <X :size="12" />
+      </button>
+    </div>
+
     <!-- Empty body -->
     <div v-if="response.bodyKind === 'empty'" class="empty-state">
       Response body is empty ({{ response.statusCode }} {{ response.statusText }}).
@@ -209,7 +322,7 @@ defineExpose({ getCopyText });
       </div>
     </div>
 
-    <!-- Preview mode for HTML / Text / JSON -->
+    <!-- Preview mode for HTML / SVG / JSON visuals / Text -->
     <div v-else-if="viewMode === 'preview'" class="preview-pane">
       <!-- Strictly sandboxed iframe (sandbox="" disables ALL scripts, forms, popups, and top navigation) -->
       <iframe
@@ -219,6 +332,35 @@ defineExpose({ getCopyText });
         :srcdoc="response.body"
         title="Sandboxed HTML Response Preview"
       />
+      <iframe
+        v-else-if="isStandaloneSvg"
+        class="html-sandbox"
+        sandbox=""
+        :srcdoc="standaloneSvgDoc"
+        title="Sandboxed SVG Response Preview"
+      />
+      <div v-else-if="embeddedVisuals.length > 0" class="embedded-visuals-pane">
+        <div class="visuals-grid">
+          <div
+            v-for="item in embeddedVisuals"
+            :key="item.path"
+            class="visual-card"
+          >
+            <div class="visual-card-header mono">{{ item.path }}</div>
+            <iframe
+              v-if="item.kind === 'svg'"
+              class="visual-svg-frame"
+              sandbox=""
+              :srcdoc="item.content"
+              :title="`Sandboxed SVG preview for ${item.path}`"
+            />
+            <div v-else class="visual-img-wrap">
+              <img :src="item.content" :alt="item.path" class="visual-img" />
+            </div>
+          </div>
+        </div>
+        <pre class="text-preview mono">{{ editorContent }}</pre>
+      </div>
       <pre v-else class="text-preview mono">{{ editorContent }}</pre>
     </div>
 
@@ -427,5 +569,119 @@ defineExpose({ getCopyText });
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-primary);
+}
+
+.preview-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  vertical-align: middle;
+}
+
+.jsonpath-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.jsonpath-ico {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.jsonpath-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.jsonpath-input:focus {
+  border-color: var(--border-focus);
+}
+
+.jsonpath-status {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.jsonpath-status.err {
+  color: var(--danger-text);
+}
+
+.jsonpath-status.warn {
+  color: var(--warning-text);
+}
+
+.embedded-visuals-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.visuals-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.visual-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.visual-card-header {
+  padding: 5px 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visual-svg-frame {
+  width: 100%;
+  height: 110px;
+  border: none;
+  background: #ffffff;
+}
+
+.visual-img-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  min-height: 90px;
+  background: #ffffff;
+}
+
+.visual-img {
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
 }
 </style>

@@ -3,16 +3,21 @@ use std::path::Path;
 use serde::Serialize;
 use tokio::time::Instant;
 
-use crate::database::repositories::{history_repo, network_repo, settings_repo};
+use crate::database::repositories::{
+    collection_repo, cookie_repo, history_repo, network_repo, settings_repo,
+};
 use crate::error::{AppError, AppResult};
 use crate::http::auth_injector::apply_auth;
 use crate::http::body_builder::TransferProgressSink;
-use crate::http::engine::{DownloadProgressSink, NetworkExecutionContext};
+use crate::http::engine::{DownloadProgressSink, NetworkExecutionContext, SseEventSink};
 use crate::models::history::{HistorySummary, NewHistoryEntry};
 use crate::models::http::{
-    DownloadResponseOutput, FileMetadataOutput, HttpRequestInput, HttpResponseOutput, ProxyMode,
+    AssertionResult, AuthConfig, DownloadResponseOutput, ExtractedVariableResult,
+    FileMetadataOutput, HttpRequestInput, HttpResponseOutput, KeyValueItem, ProxyMode,
+    SseStreamSummary,
 };
 use crate::models::network::ResolvedProxyConfig;
+use crate::services::post_response;
 use crate::services::variable_resolver::{
     redact_secrets_in_text, resolve_with_active_environment,
 };
@@ -75,13 +80,55 @@ async fn resolve_network_context(
 }
 
 /// Combined result returned to Frontend when an HTTP request completes,
-/// bundling the newly recorded history summary and any unresolved `{{variable}}` names.
+/// bundling the newly recorded history summary, any unresolved `{{variable}}` names,
+/// extracted variables, and declarative assertion results.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteHttpResult {
     pub response: HttpResponseOutput,
     pub history_entry: Option<HistorySummary>,
     pub unresolved_variables: Vec<String>,
+    pub extracted_variables: Vec<ExtractedVariableResult>,
+    pub assertion_results: Vec<AssertionResult>,
+}
+
+async fn resolve_inherited_auth_if_needed(
+    db: &sqlx::SqlitePool,
+    input: &mut HttpRequestInput,
+) {
+    if input.auth == AuthConfig::Inherit
+        && let Some(ref req_id) = input.request_id
+        && let Ok(inherited) = collection_repo::resolve_inherited_auth(db, req_id).await
+    {
+        input.auth = inherited;
+    }
+}
+
+async fn inject_cookie_jar_header(db: &sqlx::SqlitePool, request: &mut HttpRequestInput) {
+    if !request.settings.use_cookie_jar {
+        return;
+    }
+    let has_manual_cookie = request
+        .headers
+        .iter()
+        .any(|h| h.enabled && h.key.trim().eq_ignore_ascii_case("cookie"));
+    if has_manual_cookie {
+        return;
+    }
+    if let Ok(cookies) = cookie_repo::find_matching_cookies(db, &request.url).await
+        && !cookies.is_empty()
+    {
+        let cookie_header = cookies
+            .iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect::<Vec<_>>()
+            .join("; ");
+        request.headers.push(KeyValueItem {
+            key: "Cookie".to_string(),
+            value: cookie_header,
+            enabled: true,
+        });
+    }
 }
 
 /// Executes an HTTP request using `AppState` defaults, resolving active environment variables
@@ -95,15 +142,17 @@ pub async fn execute_and_record(
 
 pub async fn execute_and_record_with_progress(
     state: &AppState,
-    input: HttpRequestInput,
+    mut input: HttpRequestInput,
     progress_sink: Option<TransferProgressSink>,
 ) -> AppResult<ExecuteHttpResult> {
     let db = state.db_pool().await;
     let settings = settings_repo::get_settings(&db).await?;
     // Snapshot MUST be built from pre-resolution input so secret env values never enter SQLite
     let redacted_snapshot_json = input.redacted_snapshot_json();
+    resolve_inherited_auth_if_needed(&db, &mut input).await;
     let mut resolved = resolve_with_active_environment(&db, &state.secrets, &input).await?;
     let auth_meta = apply_auth(&mut resolved.request);
+    inject_cookie_jar_header(&db, &mut resolved.request).await;
     for val in auth_meta.sensitive_values {
         if !val.is_empty() && !resolved.secret_values.iter().any(|s| s == &val) {
             resolved.secret_values.push(val);
@@ -169,10 +218,31 @@ pub async fn execute_and_record_with_progress(
                 }
             };
 
+            if resolved.request.settings.use_cookie_jar && !response.cookies.is_empty()
+                && let Err(cookie_err) = cookie_repo::store_response_cookies(
+                    &db,
+                    &response.final_url,
+                    &response.cookies,
+                )
+                .await
+            {
+                tracing::warn!(error = %cookie_err, "Failed to persist response cookies to jar");
+            }
+
+            let (extracted_variables, assertion_results) = post_response::run_post_response(
+                &db,
+                &state.secrets,
+                &input.post_response,
+                &response,
+            )
+            .await;
+
             Ok(ExecuteHttpResult {
                 response,
                 history_entry,
                 unresolved_variables: resolved.unresolved_variables,
+                extracted_variables,
+                assertion_results,
             })
         }
         Err(err) => {
@@ -242,14 +312,16 @@ pub async fn download_response_to_file(
 
 pub async fn download_response_to_file_with_progress(
     state: &AppState,
-    input: HttpRequestInput,
+    mut input: HttpRequestInput,
     file_path: &str,
     progress_sink: Option<DownloadProgressSink>,
 ) -> AppResult<DownloadResponseOutput> {
     let db = state.db_pool().await;
     let settings = settings_repo::get_settings(&db).await?;
+    resolve_inherited_auth_if_needed(&db, &mut input).await;
     let mut resolved = resolve_with_active_environment(&db, &state.secrets, &input).await?;
     let auth_meta = apply_auth(&mut resolved.request);
+    inject_cookie_jar_header(&db, &mut resolved.request).await;
     let (network_ctx, _proxy_secrets) =
         resolve_network_context(state, &db, &resolved.request).await?;
     state
@@ -261,6 +333,46 @@ pub async fn download_response_to_file_with_progress(
             &auth_meta.sensitive_headers,
             &network_ctx,
             progress_sink,
+        )
+        .await
+}
+
+pub async fn stream_sse_with_events(
+    state: &AppState,
+    mut input: HttpRequestInput,
+    event_sink: Option<SseEventSink>,
+) -> AppResult<SseStreamSummary> {
+    let db = state.db_pool().await;
+    let settings = settings_repo::get_settings(&db).await?;
+    resolve_inherited_auth_if_needed(&db, &mut input).await;
+    let mut resolved = resolve_with_active_environment(&db, &state.secrets, &input).await?;
+    let auth_meta = apply_auth(&mut resolved.request);
+    inject_cookie_jar_header(&db, &mut resolved.request).await;
+
+    let has_accept = resolved
+        .request
+        .headers
+        .iter()
+        .any(|h| h.enabled && h.key.trim().eq_ignore_ascii_case("accept"));
+    if !has_accept {
+        resolved.request.headers.push(KeyValueItem {
+            key: "Accept".to_string(),
+            value: "text/event-stream".to_string(),
+            enabled: true,
+        });
+    }
+
+    let (network_ctx, _proxy_secrets) =
+        resolve_network_context(state, &db, &resolved.request).await?;
+
+    state
+        .http
+        .stream_sse_with_network(
+            &resolved.request,
+            &settings,
+            &auth_meta.sensitive_headers,
+            &network_ctx,
+            event_sink,
         )
         .await
 }
@@ -386,6 +498,7 @@ mod tests {
             auth: AuthConfig::None,
             body: RequestBody::None,
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         };
 
         let result = execute_and_record(&state, input).await.expect("execute");
@@ -461,6 +574,7 @@ mod tests {
             auth: AuthConfig::None,
             body: RequestBody::None,
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         };
 
         let result = execute_and_record(&state, input).await.expect("execute");
@@ -514,6 +628,7 @@ mod tests {
             auth: AuthConfig::None,
             body: RequestBody::None,
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         };
 
         let output = download_response_to_file(&state, input, &out_path_str)
@@ -620,6 +735,7 @@ mod tests {
                 },
                 body: RequestBody::None,
                 settings: RequestSettings::default(),
+            post_response: Default::default(),
             },
         )
         .await
@@ -652,6 +768,7 @@ mod tests {
                 },
                 body: RequestBody::None,
                 settings: RequestSettings::default(),
+            post_response: Default::default(),
             },
         )
         .await
@@ -681,6 +798,7 @@ mod tests {
                 },
                 body: RequestBody::None,
                 settings: RequestSettings::default(),
+            post_response: Default::default(),
             },
         )
         .await

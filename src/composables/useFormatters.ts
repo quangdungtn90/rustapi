@@ -45,12 +45,18 @@ export function tryPrettyJson(raw: string): { formatted: string; valid: boolean 
 export function suggestDownloadFilename(
   url: string,
   contentType: string | null,
+  suggestedFilename?: string | null,
 ): string {
+  const fromHeader = suggestedFilename?.trim();
+  if (fromHeader) {
+    return fromHeader;
+  }
+
   let baseName = "response";
   try {
     const parsed = new URL(url);
     const segment = parsed.pathname.split("/").filter(Boolean).pop();
-    if (segment && segment.length <= 48) {
+    if (segment && segment.length <= 64) {
       baseName = segment.replace(/[^a-zA-Z0-9._-]/g, "_");
     }
   } catch {
@@ -76,8 +82,14 @@ export function suggestDownloadFilename(
     "image/svg+xml": "svg",
     "application/pdf": "pdf",
     "application/zip": "zip",
+    "application/gzip": "gz",
+    "application/octet-stream": "bin",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/vnd.ms-excel": "xls",
   };
 
-  const ext = extMap[mime] ?? (mime.endsWith("+json") ? "json" : "txt");
+  const ext = extMap[mime] ?? (mime.endsWith("+json") ? "json" : mime ? "bin" : "txt");
   return `${baseName}.${ext}`;
 }

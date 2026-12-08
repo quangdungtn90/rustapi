@@ -54,6 +54,7 @@ watch(
 const BODY_MODES: { value: BodyMode; label: string }[] = [
   { value: "none", label: "None" },
   { value: "json", label: "JSON" },
+  { value: "graphql", label: "GraphQL" },
   { value: "text", label: "Text" },
   { value: "formData", label: "Form Data" },
   { value: "urlEncoded", label: "URL Encoded" },
@@ -248,6 +249,37 @@ async function pickBinaryFile(): Promise<void> {
       value-placeholder="Value"
       @update:rows="(rows) => { tab.urlEncodedItems = rows; tabsStore.markDirty(tab.id); }"
     />
+
+    <!-- GraphQL Split Editor (Query + Variables JSON) -->
+    <div v-else-if="tab.bodyMode === 'graphql'" class="graphql-split">
+      <div class="gql-pane">
+        <div class="gql-pane-label">QUERY</div>
+        <textarea
+          :value="tab.graphqlQuery"
+          class="gql-textarea mono"
+          spellcheck="false"
+          placeholder="query GetUser($id: ID!) {&#10;  user(id: $id) {&#10;    id&#10;    name&#10;  }&#10;}"
+          @input="
+            tab.graphqlQuery = ($event.target as HTMLTextAreaElement).value;
+            tabsStore.markDirty(tab.id);
+          "
+        />
+      </div>
+      <div class="gql-pane">
+        <div class="gql-pane-label">VARIABLES (JSON)</div>
+        <div class="gql-vars-editor">
+          <AsyncCodeEditor
+            :model-value="tab.graphqlVariables"
+            language="json"
+            :theme="settingsStore.settings.theme"
+            @update:model-value="
+              tab.graphqlVariables = $event;
+              tabsStore.markDirty(tab.id);
+            "
+          />
+        </div>
+      </div>
+    </div>
 
     <!-- Form Data (Multipart) -->
     <div v-else-if="tab.bodyMode === 'formData'" class="form-table-wrap">
@@ -580,5 +612,55 @@ async function pickBinaryFile(): Promise<void> {
 .field-label {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.graphql-split {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow: hidden;
+}
+
+.gql-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-input);
+}
+
+.gql-pane-label {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.gql-textarea {
+  flex: 1;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.gql-vars-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 </style>

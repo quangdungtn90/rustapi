@@ -131,10 +131,16 @@ useShortcuts({
 let deferredIdleId: number | null = null;
 let deferredFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
+function handleBeforeUnload(): void {
+  void tabsStore.flushSessionNow();
+}
+
 onMounted(() => {
   if (!inTauri) return;
+  window.addEventListener("beforeunload", handleBeforeUnload);
   // Critical above-the-fold stores load immediately
   void settingsStore.load();
+  void tabsStore.restoreSession();
   void historyStore.load();
   void envStore.load();
 
@@ -156,6 +162,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("beforeunload", handleBeforeUnload);
+  void tabsStore.flushSessionNow();
   if (deferredIdleId !== null && typeof window.cancelIdleCallback === "function") {
     window.cancelIdleCallback(deferredIdleId);
     deferredIdleId = null;

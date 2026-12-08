@@ -6,6 +6,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::settings::AppSettings;
 
 const APP_SETTINGS_KEY: &str = "app_settings";
+const WORKSPACE_SESSION_KEY: &str = "workspace_session_v1";
+const MAX_WORKSPACE_SESSION_BYTES: usize = 2 * 1024 * 1024; // 2 MiB safety cap
 
 /// Loads `AppSettings` from SQLite, falling back cleanly to defaults for missing keys or fields.
 pub async fn get_settings(pool: &SqlitePool) -> AppResult<AppSettings> {
@@ -62,12 +64,13 @@ pub async fn get_raw_setting(pool: &SqlitePool, key: &str) -> AppResult<Option<S
     Ok(row.map(|(v,)| v))
 }
 
-/// Upserts an arbitrary JSON setting value by key.
+/// Upserts an arbitrary JSON setting value by key inside a `BEGIN IMMEDIATE` write transaction.
 pub async fn set_raw_setting(pool: &SqlitePool, key: &str, value_json: &str) -> AppResult<()> {
     if key.trim().is_empty() {
         return Err(AppError::Validation("Setting key cannot be empty".to_string()));
     }
     let now = Utc::now().to_rfc3339();
+    let mut tx = begin_write_tx(pool).await?;
     sqlx::query(
         "INSERT INTO app_settings (key, value_json, updated_at)
          VALUES (?, ?, ?)
@@ -78,9 +81,27 @@ pub async fn set_raw_setting(pool: &SqlitePool, key: &str, value_json: &str) -> 
     .bind(key)
     .bind(value_json)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+/// Loads the last persisted HTTP workspace tab session JSON (if any).
+pub async fn get_workspace_session(pool: &SqlitePool) -> AppResult<Option<String>> {
+    get_raw_setting(pool, WORKSPACE_SESSION_KEY).await
+}
+
+/// Persists the HTTP workspace tab session JSON (bounded to 2 MiB) atomically.
+pub async fn save_workspace_session(pool: &SqlitePool, session_json: &str) -> AppResult<()> {
+    if session_json.len() > MAX_WORKSPACE_SESSION_BYTES {
+        return Err(AppError::Validation(format!(
+            "Workspace session payload exceeds maximum size ({MAX_WORKSPACE_SESSION_BYTES} bytes)"
+        )));
+    }
+    serde_json::from_str::<serde_json::Value>(session_json)
+        .map_err(|e| AppError::Validation(format!("Invalid workspace session JSON: {e}")))?;
+    set_raw_setting(pool, WORKSPACE_SESSION_KEY, session_json).await
 }
 
 #[cfg(test)]
@@ -117,6 +138,27 @@ mod tests {
         save_settings(&pool, &updated).await.expect("save_settings");
         let loaded = get_settings(&pool).await.expect("get_settings");
         assert_eq!(loaded, updated);
+    }
+
+    #[tokio::test]
+    async fn saves_and_reloads_workspace_session_roundtrip() {
+        let pool = init_in_memory_pool().await.expect("pool init");
+        assert_eq!(
+            get_workspace_session(&pool).await.expect("empty session"),
+            None
+        );
+
+        let payload = r#"{"version":1,"activeTabId":"tab-1","tabs":[{"id":"tab-1","method":"GET","url":"https://example.com"}]}"#;
+        save_workspace_session(&pool, payload)
+            .await
+            .expect("save session");
+        let loaded = get_workspace_session(&pool)
+            .await
+            .expect("reload session");
+        assert_eq!(loaded.as_deref(), Some(payload));
+
+        // Reject invalid JSON
+        assert!(save_workspace_session(&pool, "{bad json").await.is_err());
     }
 
     #[tokio::test]

@@ -88,6 +88,29 @@ pub async fn apply_request_body(
             Ok(builder.body(content.clone()))
         }
 
+        RequestBody::Graphql { query, variables } => {
+            if !has_explicit_content_type {
+                builder = builder.header(CONTENT_TYPE, "application/json");
+            }
+            let vars_trimmed = variables.trim();
+            let payload = if vars_trimmed.is_empty() {
+                serde_json::json!({ "query": query })
+            } else {
+                let parsed_vars: serde_json::Value =
+                    serde_json::from_str(vars_trimmed).map_err(|e| {
+                        AppError::Validation(format!("Invalid GraphQL variables JSON: {e}"))
+                    })?;
+                serde_json::json!({
+                    "query": query,
+                    "variables": parsed_vars
+                })
+            };
+            let body_str = serde_json::to_string(&payload).map_err(|e| {
+                AppError::Internal(format!("Failed to serialize GraphQL payload: {e}"))
+            })?;
+            Ok(builder.body(body_str))
+        }
+
         RequestBody::Text {
             content,
             content_type,

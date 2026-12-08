@@ -131,6 +131,7 @@ impl ResolutionContext {
     fn resolve_auth(&mut self, auth: &AuthConfig) -> AuthConfig {
         match auth {
             AuthConfig::None => AuthConfig::None,
+            AuthConfig::Inherit => AuthConfig::Inherit,
             AuthConfig::Bearer { token } => AuthConfig::Bearer {
                 token: self.resolve_str(token),
             },
@@ -154,6 +155,10 @@ impl ResolutionContext {
             RequestBody::None => RequestBody::None,
             RequestBody::Json { content } => RequestBody::Json {
                 content: self.resolve_str(content),
+            },
+            RequestBody::Graphql { query, variables } => RequestBody::Graphql {
+                query: self.resolve_str(query),
+                variables: self.resolve_str(variables),
             },
             RequestBody::Text {
                 content,
@@ -233,6 +238,7 @@ pub fn resolve_request_variables(
         auth: ctx.resolve_auth(&input.auth),
         body: ctx.resolve_body(&input.body),
         settings: resolved_settings,
+        post_response: input.post_response.clone(),
     };
 
     ResolvedRequest {
@@ -375,6 +381,7 @@ mod tests {
                 content: r#"{"id":"{{$uuid}}","token":"{{api_token}}"}"#.to_string(),
             },
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         };
 
         let resolved = resolve_request_variables(&input, sample_vars());

@@ -267,6 +267,7 @@ async fn smoke_soak_http_ws_and_sqlite_zero_leaks() {
                         },
                         body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -289,6 +290,7 @@ async fn smoke_soak_http_ws_and_sqlite_zero_leaks() {
                             timeout_ms: Some(40),
                             ..RequestSettings::default()
                         },
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -307,6 +309,7 @@ async fn smoke_soak_http_ws_and_sqlite_zero_leaks() {
                         auth: AuthConfig::None,
                         body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -429,6 +432,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                         auth: AuthConfig::None,
                         body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -462,6 +466,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                                 timeout_ms: Some(5_000),
                                 ..RequestSettings::default()
                             },
+            post_response: Default::default(),
                         },
                         &defaults,
                     )
@@ -484,6 +489,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                                 timeout_ms: Some(25),
                                 ..RequestSettings::default()
                             },
+            post_response: Default::default(),
                         },
                         &defaults,
                     )
@@ -507,6 +513,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                         },
                         body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -531,6 +538,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                             verify_tls: Some(false),
                             ..RequestSettings::default()
                         },
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -552,6 +560,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                             content: format!(r#"{{"cycle":{i},"payload":"rustapi-soak"}}"#),
                         },
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -571,6 +580,7 @@ async fn soak_http_engine_5000_cycles_no_memory_or_token_leak() {
                         auth: AuthConfig::None,
                         body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )

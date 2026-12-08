@@ -21,7 +21,7 @@ use crate::http::redirect_policy::{
 use crate::http::response_reader::read_response_stream;
 use crate::models::http::{
     DownloadProgressEvent, DownloadResponseOutput, HttpRequestInput, HttpResponseOutput,
-    HttpTransferProgressEvent, RequestBody,
+    HttpTransferProgressEvent, RequestBody, SseStreamEvent, SseStreamSummary,
 };
 use crate::models::network::ResolvedProxyConfig;
 use crate::models::settings::{
@@ -37,6 +37,7 @@ const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 const DOWNLOAD_PROGRESS_MIN_BYTES_DELTA: u64 = 256 * 1024; // 256 KiB
 
 pub type DownloadProgressSink = Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>;
+pub type SseEventSink = Arc<dyn Fn(SseStreamEvent) + Send + Sync>;
 
 /// Resolved proxy & custom CA certificate context injected into `HttpEngine` per execution.
 #[derive(Debug, Default, Clone)]
@@ -255,6 +256,7 @@ impl HttpEngine {
             binary_preview_data_url: read_data.binary_preview_data_url,
             body_kind: read_data.body_kind,
             content_type: read_data.content_type,
+            suggested_filename: read_data.suggested_filename,
             size_bytes: read_data.size_bytes,
             preview_bytes: read_data.preview_bytes,
             is_truncated: read_data.is_truncated,
@@ -531,6 +533,208 @@ impl HttpEngine {
             file_path: dest.to_string(),
             status_code,
             bytes_written,
+            total_ms,
+        })
+    }
+
+    /// Streams a Server-Sent Events (`text/event-stream`) HTTP response live, emitting each
+    /// parsed SSE frame over `event_sink` until EOF or cancellation.
+    pub async fn stream_sse_with_network(
+        &self,
+        input: &HttpRequestInput,
+        defaults: &AppSettings,
+        extra_sensitive_headers: &[String],
+        network: &NetworkExecutionContext,
+        event_sink: Option<SseEventSink>,
+    ) -> AppResult<SseStreamSummary> {
+        let mut dispatched = match self
+            .send_with_redirects(input, defaults, extra_sensitive_headers, network, None)
+            .await
+        {
+            Ok(d) => d,
+            Err(err) => {
+                if let Some(sink) = &event_sink {
+                    let exec_id = input.execution_id.clone().unwrap_or_default();
+                    if matches!(err, AppError::Cancelled) {
+                        (sink)(SseStreamEvent::Cancelled {
+                            execution_id: exec_id,
+                            event_count: 0,
+                            bytes_received: 0,
+                        });
+                    } else {
+                        (sink)(SseStreamEvent::Failed {
+                            execution_id: exec_id,
+                            code: err.code().to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        let execution_id = dispatched.execution_id.clone();
+        let status_code = dispatched.response.status().as_u16();
+        let content_type = dispatched
+            .response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+
+        if let Some(sink) = &event_sink {
+            (sink)(SseStreamEvent::Started {
+                execution_id: execution_id.clone(),
+                status_code,
+                content_type,
+            });
+        }
+
+        let mut bytes_received: u64 = 0;
+        let mut event_count: u64 = 0;
+        let mut line_buf = String::new();
+        let mut cur_event_type = String::new();
+        let mut cur_id: Option<String> = None;
+        let mut cur_data_lines: Vec<String> = Vec::new();
+        const MAX_SSE_LINE_BUF: usize = 512 * 1024;
+
+        let flush_frame = |event_type: &mut String,
+                           id: &mut Option<String>,
+                           data_lines: &mut Vec<String>,
+                           event_count: &mut u64| {
+            if data_lines.is_empty() && event_type.is_empty() {
+                return;
+            }
+            *event_count = event_count.saturating_add(1);
+            let et = if event_type.is_empty() {
+                "message".to_string()
+            } else {
+                std::mem::take(event_type)
+            };
+            let eid = id.take();
+            let data = data_lines.join("\n");
+            data_lines.clear();
+            if let Some(sink) = &event_sink {
+                (sink)(SseStreamEvent::Event {
+                    execution_id: execution_id.clone(),
+                    index: *event_count,
+                    event_type: et,
+                    id: eid,
+                    data,
+                    elapsed_ms: dispatched.started_at.elapsed().as_millis() as u64,
+                });
+            }
+        };
+
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                () = dispatched.cancel_token.cancelled() => {
+                    if let Some(sink) = &event_sink {
+                        (sink)(SseStreamEvent::Cancelled {
+                            execution_id: execution_id.clone(),
+                            event_count,
+                            bytes_received,
+                        });
+                    }
+                    return Err(AppError::Cancelled);
+                }
+                chunk_res = dispatched.response.chunk() => {
+                    match chunk_res {
+                        Ok(chunk) => chunk,
+                        Err(e) => {
+                            let err = AppError::Network(format!("Error reading SSE stream: {e}"));
+                            if let Some(sink) = &event_sink {
+                                (sink)(SseStreamEvent::Failed {
+                                    execution_id: execution_id.clone(),
+                                    code: err.code().to_string(),
+                                    message: err.to_string(),
+                                });
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+            };
+
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+            bytes_received = bytes_received.saturating_add(chunk.len() as u64);
+            let piece = String::from_utf8_lossy(&chunk);
+            if line_buf.len() + piece.len() > MAX_SSE_LINE_BUF {
+                line_buf.clear();
+            }
+            line_buf.push_str(&piece);
+
+            while let Some(nl_idx) = line_buf.find('\n') {
+                let mut line = line_buf[..nl_idx].to_string();
+                line_buf.drain(..=nl_idx);
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+
+                if line.is_empty() {
+                    flush_frame(
+                        &mut cur_event_type,
+                        &mut cur_id,
+                        &mut cur_data_lines,
+                        &mut event_count,
+                    );
+                    continue;
+                }
+
+                if line.starts_with(':') {
+                    continue; // SSE comment / keep-alive heartbeat
+                }
+
+                if let Some((field, raw_val)) = line.split_once(':') {
+                    let val = raw_val.strip_prefix(' ').unwrap_or(raw_val);
+                    match field {
+                        "event" => cur_event_type = val.to_string(),
+                        "id" => cur_id = Some(val.to_string()),
+                        "data" => cur_data_lines.push(val.to_string()),
+                        _ => {}
+                    }
+                } else {
+                    // Non-standard plain chunk line fallback
+                    cur_data_lines.push(line);
+                }
+            }
+        }
+
+        // Flush any trailing buffered data on stream EOF
+        if !line_buf.trim().is_empty() {
+            let trimmed = line_buf.trim_end_matches(['\r', '\n']);
+            if let Some(val) = trimmed.strip_prefix("data:") {
+                cur_data_lines.push(val.strip_prefix(' ').unwrap_or(val).to_string());
+            } else if !trimmed.starts_with(':') {
+                cur_data_lines.push(trimmed.to_string());
+            }
+        }
+        flush_frame(
+            &mut cur_event_type,
+            &mut cur_id,
+            &mut cur_data_lines,
+            &mut event_count,
+        );
+
+        let total_ms = dispatched.started_at.elapsed().as_millis() as u64;
+        if let Some(sink) = &event_sink {
+            (sink)(SseStreamEvent::Completed {
+                execution_id: execution_id.clone(),
+                status_code,
+                event_count,
+                bytes_received,
+                total_ms,
+            });
+        }
+
+        Ok(SseStreamSummary {
+            execution_id,
+            status_code,
+            event_count,
+            bytes_received,
             total_ms,
         })
     }
@@ -938,6 +1142,7 @@ mod tests {
             auth: AuthConfig::None,
             body: RequestBody::None,
             settings: RequestSettings::default(),
+            post_response: Default::default(),
         };
 
         let out = engine
@@ -1004,6 +1209,7 @@ mod tests {
                         content: r#"{"name":"rustapi"}"#.to_string(),
                     },
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1032,6 +1238,7 @@ mod tests {
                         }],
                     },
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1059,6 +1266,7 @@ mod tests {
                         }],
                     },
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1086,6 +1294,7 @@ mod tests {
                         auth: AuthConfig::None,
             body: RequestBody::None,
                         settings: RequestSettings::default(),
+            post_response: Default::default(),
                     },
                     &defaults,
                 )
@@ -1180,6 +1389,7 @@ mod tests {
                     auth: AuthConfig::None,
             body: RequestBody::None,
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1205,6 +1415,7 @@ mod tests {
                     auth: AuthConfig::None,
             body: RequestBody::None,
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1249,6 +1460,7 @@ mod tests {
                         max_preview_bytes: Some(MIN_PREVIEW_BYTES), // 64 KiB cap
                         ..RequestSettings::default()
                     },
+            post_response: Default::default(),
                 },
                 &AppSettings::default(),
             )
@@ -1290,6 +1502,7 @@ mod tests {
                         timeout_ms: Some(150),
                         ..RequestSettings::default()
                     },
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1322,6 +1535,7 @@ mod tests {
                         timeout_ms: Some(10_000),
                         ..RequestSettings::default()
                     },
+            post_response: Default::default(),
                 },
                 &defaults,
             )
@@ -1380,6 +1594,7 @@ mod tests {
                     auth: AuthConfig::None,
                     body: RequestBody::None,
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
                 &dest_str,
@@ -1446,6 +1661,7 @@ mod tests {
                     auth: AuthConfig::None,
                     body: RequestBody::None,
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &defaults,
                 &cancel_dest_str,
@@ -1518,6 +1734,7 @@ mod tests {
                         content_type: Some("application/octet-stream".to_string()),
                     },
                     settings: RequestSettings::default(),
+            post_response: Default::default(),
                 },
                 &AppSettings::default(),
                 &[],

@@ -103,6 +103,26 @@ const previewMbValue = computed<number | null>(() => {
 
     <div class="setting-row">
       <div class="setting-meta">
+        <div class="setting-title">Automatic Cookie Jar</div>
+        <div class="setting-desc">
+          Automatically send matching domain cookies and save <code>Set-Cookie</code> headers to SQLite.
+        </div>
+      </div>
+      <div class="toggle-label">
+        <AppSwitch
+          :model-value="tab.settings.useCookieJar ?? true"
+          aria-label="Automatic Cookie Jar"
+          @update:model-value="
+            tab.settings.useCookieJar = $event;
+            tabsStore.markDirty(tab.id);
+          "
+        />
+        <span>{{ (tab.settings.useCookieJar ?? true) ? "Enabled" : "Disabled" }}</span>
+      </div>
+    </div>
+
+    <div class="setting-row">
+      <div class="setting-meta">
         <div class="setting-title">Follow Redirects</div>
         <div class="setting-desc">
           Automatically follows 3xx responses while stripping credentials across origins.

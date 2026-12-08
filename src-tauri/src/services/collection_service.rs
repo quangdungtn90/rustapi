@@ -139,7 +139,14 @@ pub async fn update_collection(
     input: UpdateCollectionInput,
 ) -> AppResult<Collection> {
     let name = validate_name(&input.name, "Collection")?;
-    collection_repo::update_collection(pool, &input.id, name, input.description.trim()).await
+    collection_repo::update_collection(
+        pool,
+        &input.id,
+        name,
+        input.description.trim(),
+        input.auth.as_ref(),
+    )
+    .await
 }
 
 pub async fn delete_collection(pool: &SqlitePool, id: &str) -> AppResult<bool> {
@@ -159,7 +166,7 @@ pub async fn create_folder(pool: &SqlitePool, input: CreateFolderInput) -> AppRe
 
 pub async fn update_folder(pool: &SqlitePool, input: UpdateFolderInput) -> AppResult<Folder> {
     let name = validate_name(&input.name, "Folder")?;
-    collection_repo::update_folder(pool, &input.id, name).await
+    collection_repo::update_folder(pool, &input.id, name, input.auth.as_ref()).await
 }
 
 pub async fn move_folder(pool: &SqlitePool, input: MoveFolderInput) -> AppResult<Folder> {
@@ -340,6 +347,7 @@ mod tests {
                     timeout_ms: Some(12_000),
                     ..RequestSettings::default()
                 },
+            post_response: Default::default(),
             },
         )
         .await
@@ -379,6 +387,7 @@ mod tests {
                 auth: loaded.auth.clone(),
                 body: RequestBody::None,
                 settings: loaded.settings.clone(),
+                post_response: Default::default(),
             },
         )
         .await
@@ -455,6 +464,7 @@ mod tests {
                 auth: AuthConfig::None,
                 body: RequestBody::None,
                 settings: RequestSettings::default(),
+                post_response: Default::default(),
             },
         )
         .await

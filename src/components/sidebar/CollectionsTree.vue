@@ -15,21 +15,30 @@ import {
   FolderInput,
   FolderPlus,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Terminal,
   Trash2,
   Upload,
   X,
 } from "@lucide/vue";
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui";
+import CollectionRunnerModal, {
+  type RunnerTarget,
+} from "@/components/collections/CollectionRunnerModal.vue";
 import MoveNodeModal, {
   type MoveTargetDescriptor,
 } from "@/components/collections/MoveNodeModal.vue";
+import NodeAuthModal, {
+  type NodeAuthTarget,
+} from "@/components/collections/NodeAuthModal.vue";
 import AppCheckbox from "@/components/common/AppCheckbox.vue";
 import AppContextMenu, { type ContextMenuAction } from "@/components/common/AppContextMenu.vue";
 import AppTooltip from "@/components/common/AppTooltip.vue";
+import ImportCurlModal from "@/components/common/ImportCurlModal.vue";
 import MethodBadge from "@/components/common/MethodBadge.vue";
 import CollectionTreeNode from "@/components/sidebar/CollectionTreeNode.vue";
 import { buildCurlCommand } from "@/composables/useCurlExport";
@@ -64,9 +73,17 @@ const reqNameDraft = ref("");
 const confirmDeleteReqId = ref<string | null>(null);
 
 const moveTarget = ref<MoveTargetDescriptor | null>(null);
+const authTarget = ref<NodeAuthTarget | null>(null);
+const runnerTarget = ref<RunnerTarget | null>(null);
 const ioNotice = ref<string | null>(null);
 const importMenuOpen = ref(false);
+const importCurlOpen = ref(false);
 const createOpenApiEnv = ref(true);
+
+function openImportCurl(): void {
+  importMenuOpen.value = false;
+  importCurlOpen.value = true;
+}
 
 const activeRequestId = computed(() => tabsStore.activeTab.requestId);
 
@@ -180,6 +197,32 @@ function getCollectionContextItems(col: Collection): ContextMenuAction[] {
       onSelect: () => startCreateRootFolder(col.id),
     },
     { type: "separator", id: "sep-1" },
+    {
+      id: "run-collection",
+      label: "Run Collection...",
+      icon: Play,
+      onSelect: () => {
+        runnerTarget.value = {
+          collectionId: col.id,
+          folderId: null,
+          name: col.name,
+        };
+      },
+    },
+    {
+      id: "edit-auth",
+      label: "Edit Auth...",
+      icon: ShieldCheck,
+      onSelect: () => {
+        authTarget.value = {
+          kind: "collection",
+          id: col.id,
+          name: col.name,
+          description: col.description,
+          auth: col.auth,
+        };
+      },
+    },
     {
       id: "rename",
       label: "Rename Collection",
@@ -429,6 +472,13 @@ async function handleDeleteRequest(id: string): Promise<void> {
               :collision-padding="8"
             >
               <div class="app-import-heading">Import Specification</div>
+              <button type="button" class="app-import-opt" @click="openImportCurl">
+                <Terminal :size="14" class="opt-ico" />
+                <div class="opt-copy">
+                  <span class="opt-title">Import cURL</span>
+                  <span class="opt-sub">Paste a cURL command into a new tab</span>
+                </div>
+              </button>
               <button type="button" class="app-import-opt" @click="handleImportPostman">
                 <FileJson :size="14" class="opt-ico" />
                 <div class="opt-copy">
@@ -637,6 +687,8 @@ async function handleDeleteRequest(id: string): Promise<void> {
             :node="folderNode"
             :depth="1"
             @move="moveTarget = $event"
+            @edit-auth="authTarget = $event"
+            @run-folder="runnerTarget = $event"
           />
 
           <AppContextMenu
@@ -726,6 +778,15 @@ async function handleDeleteRequest(id: string): Promise<void> {
     </div>
 
     <MoveNodeModal :item="moveTarget" @close="moveTarget = null" />
+
+    <NodeAuthModal :target="authTarget" @close="authTarget = null" />
+
+    <CollectionRunnerModal :target="runnerTarget" @close="runnerTarget = null" />
+
+    <ImportCurlModal
+      :open="importCurlOpen"
+      @close="importCurlOpen = false"
+    />
   </div>
 </template>
 

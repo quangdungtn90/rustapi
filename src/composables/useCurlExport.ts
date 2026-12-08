@@ -115,6 +115,7 @@ export function buildCurlCommand(req: CurlRequestShape): string {
       }
       break;
     case "none":
+    case "inherit":
       break;
   }
 
@@ -129,6 +130,26 @@ export function buildCurlCommand(req: CurlRequestShape): string {
         bodyArgs.push("--data-raw", shellQuote(req.body.content));
       }
       break;
+    case "graphql": {
+      if (!explicitNames.has("content-type")) {
+        headerLines.push({ key: "Content-Type", value: "application/json" });
+      }
+      let varsObj: unknown = undefined;
+      if (req.body.variables.trim()) {
+        try {
+          varsObj = JSON.parse(req.body.variables);
+        } catch {
+          varsObj = req.body.variables;
+        }
+      }
+      const gqlPayload = JSON.stringify(
+        varsObj !== undefined
+          ? { query: req.body.query, variables: varsObj }
+          : { query: req.body.query },
+      );
+      bodyArgs.push("--data-raw", shellQuote(gqlPayload));
+      break;
+    }
     case "text":
       if (!explicitNames.has("content-type")) {
         headerLines.push({
