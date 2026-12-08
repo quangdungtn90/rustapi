@@ -29,9 +29,9 @@ function tokenizeCurl(raw: string): string[] {
   // Normalize line continuations across Unix (\), Windows CMD (^), and PowerShell (`)
   const normalized = raw
     .replace(/\r\n/g, "\n")
-    .replace(/\\\n/g, " ")
-    .replace(/\^\n/g, " ")
-    .replace(/`\n/g, " ")
+    .replace(/\\[ \t]*\n/g, " ")
+    .replace(/\^[ \t]*\n/g, " ")
+    .replace(/`[ \t]*\n/g, " ")
     .trim();
 
   const tokens: string[] = [];
@@ -39,11 +39,33 @@ function tokenizeCurl(raw: string): string[] {
   let inSingle = false;
   let inDouble = false;
   let inAnsiSingle = false;
+  let inCmdQuote = false;
   let hasToken = false;
 
   for (let i = 0; i < normalized.length; i += 1) {
     const ch = normalized[i]!;
     const next = normalized[i + 1];
+
+    if (inCmdQuote) {
+      // Chrome DevTools "Copy as cURL (cmd)" escapes inner quotes as ^\^" (or \^")
+      if (normalized.startsWith('^\\^"', i) || normalized.startsWith('\\^"', i)) {
+        current += '"';
+        i += normalized.startsWith('^\\^"', i) ? 3 : 2;
+        continue;
+      }
+      if (ch === "^" && next === '"') {
+        inCmdQuote = false;
+        i += 1;
+        continue;
+      }
+      if (ch === "^" && next !== undefined) {
+        current += next;
+        i += 1;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
 
     if (inAnsiSingle) {
       if (ch === "'" ) {
@@ -111,6 +133,13 @@ function tokenizeCurl(raw: string): string[] {
     }
 
     // Outside quotes
+    if (ch === "^" && next === '"') {
+      inCmdQuote = true;
+      hasToken = true;
+      i += 1;
+      continue;
+    }
+
     if (ch === "$" && next === "'") {
       inAnsiSingle = true;
       hasToken = true;
