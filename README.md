@@ -14,6 +14,10 @@
 
 **[Download Latest Release](https://github.com/quangdungtn90/rustapi/releases/latest)** · **[Hướng dẫn sử dụng (Tiếng Việt)](docs/USER_GUIDE.md)** · **[Changelog](CHANGELOG.md)** · **[Contributing](CONTRIBUTING.md)**
 
+<br />
+
+![RustAPI Desktop UI](docs/screenshots/rustapi-dark.png)
+
 </div>
 
 ---
