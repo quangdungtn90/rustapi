@@ -1,4 +1,4 @@
-name: Build & Release (macOS & Windows)
+name: Build & Release (Windows, macOS & Linux)
 
 on:
   workflow_dispatch:
@@ -9,6 +9,10 @@ on:
         default: true
       build_macos_intel:
         description: "Also build macOS Intel x86_64 (.dmg) alongside Apple Silicon"
+        type: boolean
+        default: true
+      build_linux:
+        description: "Also build Linux x64 (.AppImage / .deb)"
         type: boolean
         default: true
   push:
@@ -31,6 +35,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BUILD_MACOS_INTEL: ${{ inputs.build_macos_intel }}
           BUILD_WINDOWS: ${{ inputs.build_windows }}
+          BUILD_LINUX: ${{ inputs.build_linux }}
         run: |
           entries='[{"label":"macOS Apple Silicon (aarch64)","kind":"macos-arm64","os":"macos-latest","target":"aarch64-apple-darwin"}'
           if [ "$EVENT_NAME" = "push" ] || [ "$BUILD_MACOS_INTEL" = "true" ]; then
@@ -38,6 +43,9 @@ jobs:
           fi
           if [ "$EVENT_NAME" = "push" ] || [ "$BUILD_WINDOWS" = "true" ]; then
             entries="$entries,{\"label\":\"Windows x64\",\"kind\":\"windows-x64\",\"os\":\"windows-latest\",\"target\":\"x86_64-pc-windows-msvc\"}"
+          fi
+          if [ "$EVENT_NAME" = "push" ] || [ "$BUILD_LINUX" = "true" ]; then
+            entries="$entries,{\"label\":\"Linux x64\",\"kind\":\"linux-x64\",\"os\":\"ubuntu-22.04\",\"target\":\"x86_64-unknown-linux-gnu\"}"
           fi
           entries="$entries]"
           echo "matrix=$entries" >> "$GITHUB_OUTPUT"
@@ -54,6 +62,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.kind == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v7
@@ -100,8 +114,14 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "RustAPI ${{ github.ref_name }}"
-          releaseBody: "Native offline-first Desktop API Client for Windows and macOS."
-          releaseDraft: true
+          releaseBody: |
+            ## ⚡ RustAPI ${{ github.ref_name }}
+
+            Lightweight, 100% offline-first native Desktop API Client for **Windows**, **macOS**, and **Linux** built with Rust, Tauri 2, Vue 3, and SQLite.
+
+            - See [CHANGELOG.md](https://github.com/quangdungtn90/rustapi/blob/main/CHANGELOG.md) for the full list of features.
+            - **macOS first launch (unsigned build)**: run `xattr -cr /Applications/RustAPI.app && open /Applications/RustAPI.app` once in Terminal.
+          releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }}
 
@@ -126,4 +146,14 @@ jobs:
           path: |
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
             src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+      - name: Upload Linux installers artifact
+        if: github.event_name == 'workflow_dispatch' && matrix.kind == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustapi-${{ matrix.kind }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
           if-no-files-found: error
