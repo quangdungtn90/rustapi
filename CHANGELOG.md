@@ -4,6 +4,16 @@ All notable changes to **RustAPI** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-11
+
+### Added
+- **HAR 1.2 Recording Import (`.har`)**: Import dozens of API calls directly from Chrome, Edge, or Firefox DevTools recordings into a new Collection in one click (via Collections → **Import (↑) → HAR Recording (DevTools)** or Command Palette `Ctrl+K` / `⌘K`).
+  - **API-Only Smart Filter (enabled by default, toggleable)**: Automatically skips static assets (`.js`, `.css`, images, fonts, audio/video, `.wasm`), browser HTML document navigations, and CORS `OPTIONS` preflight requests while preserving XHR/fetch endpoints (including API-served SVGs).
+  - **Clean Request Extraction**: Deduplicates identical `(method, url, body)` entries, groups requests into folders by hostname or path segment, strips HTTP/2 pseudo-headers & transport headers, extracts `Bearer`/`Basic` auth into `AuthConfig`, and auto-detects GraphQL payloads.
+
+### Fixed
+- **CI macOS Release Bundling**: Removed empty `APPLE_*` signing environment variables from `.github/workflows/release.yml` when unconfigured so macOS ARM64 & Intel `.dmg` installers bundle and publish cleanly on tag releases.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

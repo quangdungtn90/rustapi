@@ -53,7 +53,7 @@ Modern API clients shouldn't require a cloud account, ship a 150 MB Chromium bin
 - **Auth Inheritance**: Configure `Bearer`, `Basic`, or `API Key` once on a Collection or Folder and inherit automatically across child requests.
 - **Smart Paste cURL & 7-Language Code Snippets**: Paste any `curl` command (Bash, zsh, PowerShell, or Chrome DevTools Windows CMD `^"...^"` syntax) directly into the URL bar, or generate clean snippets for `cURL`, `JavaScript (fetch)`, `TypeScript (axios)`, `Python (requests)`, `Rust (reqwest)`, `Go (net/http)`, and `C# (HttpClient)`.
 - **Response Viewer & Diff**: Lazy-loaded CodeMirror 6 JSON folding (Expand/Collapse All), JSONPath Quick Filter, sandboxed SVG/Base64-in-JSON Preview (`<iframe sandbox="">`), and **Response Diff** (Pin Baseline + Tab-to-Tab LCS diff).
-- **Import / Export & Backup**: Import/Export **Postman Collection v2.1** & **Environment JSON**, import **OpenAPI 3.0/3.1 & Swagger 2.0** (JSON/YAML), automatic SQLite Tab Session Restore, and WAL-safe `VACUUM INTO` Database Backup & Live Restore.
+- **Import / Export & Backup**: Import **HAR 1.2** recordings from Chrome/Edge/Firefox DevTools (with default API-only filter & deduplication), import/export **Postman Collection v2.1** & **Environment JSON**, import **OpenAPI 3.0/3.1 & Swagger 2.0** (JSON/YAML), automatic SQLite Tab Session Restore, and WAL-safe `VACUUM INTO` Database Backup & Live Restore.
 - **Command Palette (`Ctrl+K` / `⌘K`)**, Dark & Light themes, Context Menus, and custom `reka-ui` controls.
 
 ---

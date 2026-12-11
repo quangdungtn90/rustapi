@@ -1,6 +1,6 @@
 [package]
 name = "rustapi"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight, high-performance native Desktop API Client"
 authors = ["RustAPI"]
 edition = "2024"
