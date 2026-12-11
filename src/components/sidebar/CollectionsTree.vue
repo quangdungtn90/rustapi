@@ -14,6 +14,7 @@ import {
   FolderClosed,
   FolderInput,
   FolderPlus,
+  Globe,
   Pencil,
   Play,
   Plus,
@@ -46,6 +47,7 @@ import { toast } from "@/composables/useToast";
 import { getSavedRequest } from "@/services/collectionService";
 import {
   exportPostmanCollection,
+  importHarFile,
   importOpenApiSpec,
   importPostmanCollection,
 } from "@/services/importExportService";
@@ -79,6 +81,7 @@ const ioNotice = ref<string | null>(null);
 const importMenuOpen = ref(false);
 const importCurlOpen = ref(false);
 const createOpenApiEnv = ref(true);
+const harApiOnly = ref(true);
 
 function openImportCurl(): void {
   importMenuOpen.value = false;
@@ -146,6 +149,44 @@ async function handleImportOpenApi(): Promise<void> {
   } catch (err) {
     collectionsStore.error = err instanceof Error ? err.message : String(err);
     toast.error("OpenAPI import failed", collectionsStore.error);
+  }
+}
+
+async function handleImportHar(): Promise<void> {
+  importMenuOpen.value = false;
+  ioNotice.value = null;
+  collectionsStore.error = null;
+  try {
+    const selected = await openDialog({
+      title: "Import HAR Recording (Chrome / Edge / Firefox DevTools)",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "HAR Recording (.har)", extensions: ["har", "json"] }],
+    });
+    if (typeof selected !== "string" || !selected) return;
+
+    const report = await importHarFile(selected, harApiOnly.value);
+    collectionsStore.expandNode(report.collectionId);
+    await collectionsStore.load();
+
+    const details: string[] = [];
+    if (report.filteredOutCount > 0) {
+      details.push(`${report.filteredOutCount} filtered`);
+    }
+    if (report.duplicatesSkipped > 0) {
+      details.push(`${report.duplicatesSkipped} duplicate(s) skipped`);
+    }
+    const detailSuffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+    const folderPart =
+      report.foldersImported > 0 ? `${report.foldersImported} folder(s), ` : "";
+    ioNotice.value = `Imported "${report.collectionName}" (HAR): ${folderPart}${report.requestsImported} request(s)${detailSuffix}.`;
+    toast.success("HAR recording imported", ioNotice.value);
+    if (report.warnings.length > 0) {
+      toast.info("HAR security reminder", report.warnings[0]);
+    }
+  } catch (err) {
+    collectionsStore.error = err instanceof Error ? err.message : String(err);
+    toast.error("HAR import failed", collectionsStore.error);
   }
 }
 
@@ -450,13 +491,13 @@ async function handleDeleteRequest(id: string): Promise<void> {
         </AppTooltip>
 
         <PopoverRoot v-model:open="importMenuOpen">
-          <AppTooltip text="Import Postman / OpenAPI" side="bottom">
+          <AppTooltip text="Import cURL / Postman / OpenAPI / HAR" side="bottom">
             <PopoverTrigger as-child>
               <button
                 type="button"
                 class="icon-btn"
                 :class="{ active: importMenuOpen }"
-                aria-label="Import Postman v2.1 or OpenAPI / Swagger"
+                aria-label="Import cURL, Postman v2.1, OpenAPI, or HAR"
               >
                 <Upload :size="13" />
               </button>
@@ -471,7 +512,7 @@ async function handleDeleteRequest(id: string): Promise<void> {
               :side-offset="6"
               :collision-padding="8"
             >
-              <div class="app-import-heading">Import Specification</div>
+              <div class="app-import-heading">Import Requests</div>
               <button type="button" class="app-import-opt" @click="openImportCurl">
                 <Terminal :size="14" class="opt-ico" />
                 <div class="opt-copy">
@@ -479,6 +520,21 @@ async function handleDeleteRequest(id: string): Promise<void> {
                   <span class="opt-sub">Paste a cURL command into a new tab</span>
                 </div>
               </button>
+              <button type="button" class="app-import-opt" @click="handleImportHar">
+                <Globe :size="14" class="opt-ico" />
+                <div class="opt-copy">
+                  <span class="opt-title">HAR Recording (DevTools)</span>
+                  <span class="opt-sub">Pull browser session APIs into a Collection (.har)</span>
+                </div>
+              </button>
+              <label class="app-import-sub-check">
+                <AppCheckbox
+                  v-model="harApiOnly"
+                  aria-label="Filter HAR to API requests only"
+                />
+                <span>API only (skip .js, .css, images, fonts, OPTIONS)</span>
+              </label>
+              <div class="app-import-sep" />
               <button type="button" class="app-import-opt" @click="handleImportPostman">
                 <FileJson :size="14" class="opt-ico" />
                 <div class="opt-copy">
@@ -493,13 +549,13 @@ async function handleDeleteRequest(id: string): Promise<void> {
                   <span class="opt-sub">JSON or YAML with tag folders &amp; examples</span>
                 </div>
               </button>
-              <div class="app-import-env-check">
+              <label class="app-import-env-check">
                 <AppCheckbox
                   v-model="createOpenApiEnv"
                   aria-label="Create companion Environment"
                 />
                 <span>Create companion Environment (<code>base_url</code>)</span>
-              </div>
+              </label>
             </PopoverContent>
           </PopoverPortal>
         </PopoverRoot>
@@ -1129,6 +1185,24 @@ async function handleDeleteRequest(id: string): Promise<void> {
   color: var(--text-muted);
 }
 
+.app-import-sub-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 8px 6px 31px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.app-import-sep {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--border-subtle);
+}
+
 .app-import-env-check {
   display: flex;
   align-items: center;
@@ -1138,6 +1212,8 @@ async function handleDeleteRequest(id: string): Promise<void> {
   border-top: 1px solid var(--border-subtle);
   font-size: 11px;
   color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
 }
 
 @keyframes appImportPopIn {

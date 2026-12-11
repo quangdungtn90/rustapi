@@ -17,6 +17,17 @@ export interface ImportOpenApiReport {
   warnings: string[];
 }
 
+export interface ImportHarReport {
+  collectionId: string;
+  collectionName: string;
+  foldersImported: number;
+  requestsImported: number;
+  totalEntries: number;
+  filteredOutCount: number;
+  duplicatesSkipped: number;
+  warnings: string[];
+}
+
 export interface ExportCollectionReport {
   filePath: string;
   collectionName: string;

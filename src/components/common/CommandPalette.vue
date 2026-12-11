@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from "vue";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Check,
   Columns2,
@@ -21,6 +22,7 @@ import { buildCurlCommand } from "@/composables/useCurlExport";
 import { isCurlCommand, parseCurlCommand } from "@/composables/useCurlImport";
 import { formatShortcut } from "@/composables/usePlatform";
 import { toast } from "@/composables/useToast";
+import { importHarFile } from "@/services/importExportService";
 import { useCollectionsStore } from "@/stores/useCollectionsStore";
 import { useEnvironmentStore } from "@/stores/useEnvironmentStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
@@ -192,6 +194,35 @@ const allItems = computed<PaletteItem[]>(() => {
             "Invalid cURL command",
             err instanceof Error ? err.message : String(err),
           );
+        }
+      },
+    },
+    {
+      id: "cmd:import-har",
+      group: "Commands",
+      title: "Import HAR Recording (.har)",
+      subtitle: "Extract browser DevTools API calls into a new Collection (API-only filter)",
+      icon: Globe,
+      searchHaystack: "import har chrome devtools browser recording collection",
+      run: async () => {
+        try {
+          const selected = await openDialog({
+            title: "Import HAR Recording (Chrome / Edge / Firefox DevTools)",
+            multiple: false,
+            directory: false,
+            filters: [{ name: "HAR Recording (.har)", extensions: ["har", "json"] }],
+          });
+          if (typeof selected !== "string" || !selected) return;
+          const report = await importHarFile(selected, true);
+          emit("sectionChange", "collections");
+          collectionsStore.expandNode(report.collectionId);
+          await collectionsStore.load();
+          toast.success(
+            "HAR recording imported",
+            `"${report.collectionName}": ${report.requestsImported} request(s) (${report.filteredOutCount} filtered)`,
+          );
+        } catch (err) {
+          toast.error("HAR import failed", err instanceof Error ? err.message : String(err));
         }
       },
     },

@@ -4,6 +4,7 @@ use tauri::State;
 
 use crate::database::backup::{self, BackupResult, RestoreResult};
 use crate::error::AppResult;
+use crate::services::har_mapper::{self, ImportHarReport};
 use crate::services::openapi_mapper::{self, ImportOpenApiReport};
 use crate::services::postman_mapper::{
     self, ExportCollectionReport, ExportEnvironmentReport, ImportCollectionReport,
@@ -24,6 +25,16 @@ pub async fn import_openapi_spec(
         create_environment.unwrap_or(true),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn import_har_file(
+    state: State<'_, AppState>,
+    file_path: String,
+    api_only: Option<bool>,
+) -> AppResult<ImportHarReport> {
+    let db = state.db_pool().await;
+    har_mapper::import_har_from_file(&db, Path::new(&file_path), api_only.unwrap_or(true)).await
 }
 
 #[tauri::command]

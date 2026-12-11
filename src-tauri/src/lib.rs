@@ -149,6 +149,7 @@ pub fn run() {
             commands::import_export::import_postman_collection,
             commands::import_export::export_postman_collection,
             commands::import_export::import_openapi_spec,
+            commands::import_export::import_har_file,
             commands::import_export::import_postman_environment,
             commands::import_export::export_postman_environment,
             commands::import_export::backup_database,

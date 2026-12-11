@@ -5,6 +5,7 @@ import type {
   ExportEnvironmentReport,
   ImportCollectionReport,
   ImportEnvironmentReport,
+  ImportHarReport,
   ImportOpenApiReport,
   RestoreResult,
 } from "@/types/importExport";
@@ -20,6 +21,16 @@ export function importOpenApiSpec(
   return invokeCommand<ImportOpenApiReport>("import_openapi_spec", {
     filePath,
     createEnvironment,
+  });
+}
+
+export function importHarFile(
+  filePath: string,
+  apiOnly = true,
+): Promise<ImportHarReport> {
+  return invokeCommand<ImportHarReport>("import_har_file", {
+    filePath,
+    apiOnly,
   });
 }
 
